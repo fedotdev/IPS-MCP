@@ -97,7 +97,7 @@ class MetadataCache:
         path_tpl, extract = _ENDPOINTS[kind]
         try:
             data = self._client.request("GET", path_tpl.format(id=item_id), _internal=True)
-        except IpsError:
+        except (IpsError, ValueError, TypeError):
             return None
         entity = data.get("entity") if isinstance(data, dict) else None
         if not isinstance(entity, dict):
@@ -148,7 +148,9 @@ class MetadataCache:
                 self._conn = None
 
 
-def clear_cache_db(db_path: str, base_url: str | None = None, kind: str = "all") -> int:
+def clear_cache_db(db_path: str, base_url: str | None = None, kind: str = "all", *, all_base_urls: bool = False) -> int:
+    if not all_base_urls and not base_url:
+        raise ValueError("clear_cache_db: укажите base_url или all_base_urls=True")
     try:
         conn = sqlite3.connect(db_path, timeout=5.0)
     except (sqlite3.Error, OSError) as error:
@@ -156,16 +158,18 @@ def clear_cache_db(db_path: str, base_url: str | None = None, kind: str = "all")
         return 0
     try:
         conn.execute(_SCHEMA)
-        normalized = None if base_url is None else base_url.rstrip("/")
-        if normalized is None:
+        if all_base_urls:
             if kind == "all":
                 cur = conn.execute("DELETE FROM metadata_cache")
             else:
                 cur = conn.execute("DELETE FROM metadata_cache WHERE kind=?", (kind,))
-        elif kind == "all":
-            cur = conn.execute("DELETE FROM metadata_cache WHERE base_url=?", (normalized,))
         else:
-            cur = conn.execute("DELETE FROM metadata_cache WHERE base_url=? AND kind=?", (normalized, kind))
+            assert base_url is not None  # guard выше: base_url обязателен без all_base_urls
+            normalized = base_url.rstrip("/")
+            if kind == "all":
+                cur = conn.execute("DELETE FROM metadata_cache WHERE base_url=?", (normalized,))
+            else:
+                cur = conn.execute("DELETE FROM metadata_cache WHERE base_url=? AND kind=?", (normalized, kind))
         conn.commit()
         return cur.rowcount
     finally:

@@ -106,8 +106,9 @@ class IpsClient:
         backoff = (0.5, 1.0)
         auth_retried = False
         attempt = 0
+        base_headers = dict(kw.pop("headers", {}))
         while attempt < max_attempts:
-            headers = dict(kw.pop("headers", {}))
+            headers = dict(base_headers)
             if self._token:
                 headers["Authorization"] = "Bearer " + self._token
             try:

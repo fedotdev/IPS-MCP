@@ -1046,6 +1046,21 @@ def test_init_requires_valid_base_url():
                     os.environ[k] = v
 
 
+def test_caller_headers_preserved_across_retry():
+    seen = []
+    responses = iter([httpx.Response(500), httpx.Response(200, json={"ok": 1})])
+
+    def handler(request):
+        seen.append(request.headers.get("x-custom"))
+        return next(responses)
+
+    c = ips.IpsClient("http://x", "u", "p")
+    c._token = "t"
+    c._http = handler_with(handler)
+    assert c.request("GET", "/core/api/objects/1", headers={"X-Custom": "abc"}) == {"ok": 1}
+    assert seen == ["abc", "abc"], seen
+
+
 def test_429_retries_read_with_retry_after_and_backoff():
     sleeps = []
     responses = iter(

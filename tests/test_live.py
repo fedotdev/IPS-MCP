@@ -22,20 +22,17 @@ def _env(name, default=""):
     return os.environ.get(name, default)
 
 
-load_config(default_config_path())
-
-_BASE_URL = _env("IPS_BASE_URL").strip()
-_LOGIN = _env("IPS_LOGIN")
-_PASSWORD = _env("IPS_PASSWORD")
-
-
 @pytest.fixture(scope="session")
 def server():
-    if not (_BASE_URL and _LOGIN and _PASSWORD):
+    load_config(default_config_path())
+    base_url = _env("IPS_BASE_URL").strip()
+    login = _env("IPS_LOGIN")
+    password = _env("IPS_PASSWORD")
+    if not (base_url and login and password):
         pytest.skip("live-тест требует IPS_BASE_URL, IPS_LOGIN и IPS_PASSWORD (config.json или env)")
     role_techno = int(_env("IPS_ROLE_TECHNO_ID") or _env("IPS_ROLE_ID", "0"))
     role_prog = int(_env("IPS_ROLE_PROG_ID") or role_techno)
-    client = ips.IpsClient(_BASE_URL, _LOGIN, _PASSWORD, role_id=role_techno)
+    client = ips.IpsClient(base_url, login, password, role_id=role_techno)
     cache = MetadataCache(client, db_path=_env("IPS_CACHE_DB") or ":memory:")
     return McpServer(client, cache, roles={"techno": role_techno, "prog": role_prog})
 

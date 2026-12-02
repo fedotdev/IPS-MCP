@@ -264,6 +264,81 @@ def test_clear_metadata_cache_tool_and_cli():
         co.close()
 
 
+def test_clear_cache_cli_v01_config_without_cache_db():
+    """v0.1 config без IPS_CACHE_DB: clear-cache чистит <config_dir>/metadata_cache.db, а не :memory:."""
+    responses = {"/core/api/metadata/objectTypes/1": {"entity": {"objectTypeName": "Деталь"}}}
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = os.path.join(tmp, "config.json")
+        default_db = os.path.join(tmp, "metadata_cache.db")
+        with open(cfg, "w", encoding="utf-8") as fh:
+            json.dump({"IPS_BASE_URL": "http://x"}, fh)  # нет IPS_CACHE_DB
+        cx = cache.MetadataCache(FakeClient("http://x", responses), db_path=default_db)
+        assert cx.get_name("object_types", 1) == "Деталь"
+        cx.close()
+
+        with patch.dict(os.environ, {}, clear=True), redirect_stderr(io.StringIO()):
+            assert clear_cache_cli(["--config", cfg]) == 0
+        conn = sqlite3.connect(default_db)
+        assert conn.execute("SELECT COUNT(*) FROM metadata_cache").fetchone()[0] == 0
+        conn.close()
+
+
+def test_clear_cache_cli_missing_base_url_errors_without_wipe():
+    """Без --all и без IPS_BASE_URL: exit code 2, таблица не трогается."""
+    responses = {"/core/api/metadata/objectTypes/1": {"entity": {"objectTypeName": "Деталь"}}}
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = os.path.join(tmp, "config.json")
+        db = os.path.join(tmp, "metadata_cache.db")
+        with open(cfg, "w", encoding="utf-8") as fh:
+            json.dump({"IPS_CACHE_DB": "metadata_cache.db"}, fh)  # нет IPS_BASE_URL
+        made = [cache.MetadataCache(FakeClient(u, responses), db_path=db) for u in ("http://x", "http://other")]
+        for c in made:
+            assert c.get_name("object_types", 1) == "Деталь"
+            c.close()
+
+        stderr = io.StringIO()
+        with patch.dict(os.environ, {}, clear=True), redirect_stderr(stderr):
+            assert clear_cache_cli(["--config", cfg]) == 2
+        assert "IPS_BASE_URL" in stderr.getvalue()
+        conn = sqlite3.connect(db)
+        assert conn.execute("SELECT COUNT(*) FROM metadata_cache").fetchone()[0] == 2  # не стёрто
+        conn.close()
+
+
+def test_relative_cache_db_env_resolves_from_config_dir():
+    """Относительный IPS_CACHE_DB из env разрешается от config_dir, а не cwd."""
+    responses = {"/core/api/metadata/objectTypes/1": {"entity": {"objectTypeName": "Деталь"}}}
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = os.path.join(tmp, "config.json")
+        with open(cfg, "w", encoding="utf-8") as fh:
+            json.dump({"IPS_BASE_URL": "http://x"}, fh)
+        expected = os.path.normpath(os.path.join(tmp, "cache_rel.db"))
+        cx = cache.MetadataCache(FakeClient("http://x", responses), db_path=expected)
+        assert cx.get_name("object_types", 1) == "Деталь"
+        cx.close()
+
+        # env задаёт относительный путь; load_config его не трогает (env выигрывает)
+        with patch.dict(os.environ, {"IPS_CACHE_DB": "cache_rel.db"}, clear=True), redirect_stderr(io.StringIO()):
+            assert clear_cache_cli(["--config", cfg]) == 0
+        conn = sqlite3.connect(expected)
+        assert conn.execute("SELECT COUNT(*) FROM metadata_cache").fetchone()[0] == 0
+        conn.close()
+
+
+def test_fetch_non_json_response_degrades_to_none():
+    """Не-JSON 200-ответ (ValueError из resp.json) не роняет вызов инструмента."""
+
+    class MalformedClient:
+        base_url = "http://x"
+
+        def request(self, method, path, **kw):
+            raise ValueError("no JSON in 200 response")
+
+    c = cache.MetadataCache(MalformedClient(), db_path=":memory:")
+    assert c.get_name("object_types", 1) is None
+    c.close()
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

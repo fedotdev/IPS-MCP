@@ -1594,6 +1594,24 @@ def load_config(path):
         os.environ[key] = value
 
 
+def _resolve_cache_db(config_path: str) -> str:
+    """Единое разрешение пути кэша: default/относительный/пустой/абсолютный.
+
+    Используется и run(), и clear_cache_cli(), чтобы оба согласованно трактовали
+    IPS_CACHE_DB: отсутствует -> <config_dir>/metadata_cache.db; "" -> :memory:;
+    относительный (в т.ч. из env, где load_config его не разрешает) -> от config_dir.
+    """
+    config_dir = os.path.dirname(os.path.abspath(config_path))
+    if "IPS_CACHE_DB" not in os.environ:
+        return os.path.normpath(os.path.join(config_dir, str(DEFAULTS["IPS_CACHE_DB"])))
+    raw = os.environ["IPS_CACHE_DB"]
+    if raw == "":
+        return ":memory:"
+    if not os.path.isabs(raw):
+        return os.path.normpath(os.path.join(config_dir, raw))
+    return raw
+
+
 def run():
     # MCP stdio uses UTF-8; Windows console defaults (e.g. cp1251) cannot encode tool descriptions.
     sys.stdin.reconfigure(encoding="utf-8")
@@ -1616,13 +1634,7 @@ def run():
     role_prog = int(os.environ.get("IPS_ROLE_PROG_ID") or role_techno)
     role_id = int(os.environ.get("IPS_ROLE_ID") or role_techno)
     config_dir = os.path.dirname(os.path.abspath(config_path))
-    raw_cache_db = os.environ.get("IPS_CACHE_DB")
-    if raw_cache_db is None:
-        cache_db = os.path.join(config_dir, DEFAULTS["IPS_CACHE_DB"])
-    elif raw_cache_db == "":
-        cache_db = ":memory:"
-    else:
-        cache_db = raw_cache_db
+    cache_db = _resolve_cache_db(config_path)
     cache_ttl = _parse_cache_ttl(os.environ.get("IPS_CACHE_TTL_HOURS"))
     audit_path = os.environ.get("IPS_AUDIT_LOG")
     enable_write = os.environ.get("IPS_ENABLE_WRITE", "").strip().lower() in {"1", "true", "yes", "on"}
@@ -1782,9 +1794,19 @@ def clear_cache_cli(argv=None):
 
     config_path = args.config or default_config_path()
     load_config(config_path)
-    cache_db = os.environ.get("IPS_CACHE_DB") or ":memory:"
-    base_url = None if args.all else (os.environ.get("IPS_BASE_URL") or "").strip() or None
-    cleared = clear_cache_db(cache_db, base_url=base_url, kind="all")
+    cache_db = _resolve_cache_db(config_path)
+    if args.all:
+        cleared = clear_cache_db(cache_db, kind="all", all_base_urls=True)
+    else:
+        base_url = os.environ.get("IPS_BASE_URL", "").strip()
+        if not base_url:
+            sys.stderr.write(
+                "IPS-MCP: IPS_BASE_URL не задан — отказываюсь очищать весь кэш.\n"
+                "Задайте IPS_BASE_URL в config.json или переменной окружения, "
+                "либо используйте --all для очистки всей таблицы.\n"
+            )
+            return 2
+        cleared = clear_cache_db(cache_db, base_url=base_url, kind="all")
     sys.stderr.write(f"IPS-MCP: очищено записей кэша метаданных: {cleared}\n")
     return 0
 
