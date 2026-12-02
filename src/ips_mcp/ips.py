@@ -1,5 +1,7 @@
 """HTTP-клиент к IPS Web API + справочник gloss + нормализация ответов."""
 
+import datetime
+import email.utils
 import logging
 import sqlite3
 import threading
@@ -14,8 +16,27 @@ ERROR_TEXTS = {
     403: "IPS: у сервисного аккаунта нет прав на объект",
     404: "IPS: объект не найден",
     409: "IPS: объект заблокирован другим пользователем",
+    429: "IPS: превышен лимит запросов, повторите позже",
     500: "IPS: внутренняя ошибка сервера, повторите позже",
 }
+
+
+def _parse_retry_after(header_value: str | None) -> float | None:
+    """Парсит Retry-After: целые/дробные секунды или HTTP-дату, клампит в [0, 30]."""
+    if not header_value:
+        return None
+    value = header_value.strip()
+    try:
+        return max(0.0, min(float(value), 30.0))
+    except ValueError:
+        pass
+    try:
+        when = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when is None:
+        return None
+    return max(0.0, min((when - datetime.datetime.now(when.tzinfo)).total_seconds(), 30.0))
 
 
 class IpsError(Exception):
@@ -31,18 +52,31 @@ class IpsError(Exception):
 
 
 class IpsClient:
-    def __init__(self, base_url, login, password, role_id=0, access_level_id=0):
+    def __init__(
+        self,
+        base_url,
+        login,
+        password,
+        role_id=0,
+        access_level_id=0,
+        connect_timeout=10.0,
+        read_timeout=30.0,
+        _sleep=time.sleep,
+    ):
         self._base = base_url.rstrip("/")
         self._login = login
         self._password = password
         self._role_id = role_id
         self._access_level_id = access_level_id
-        self._http = httpx.Client(timeout=30.0)
+        self._http = httpx.Client(
+            timeout=httpx.Timeout(connect=connect_timeout, read=read_timeout, write=read_timeout, pool=connect_timeout)
+        )
         self._lock = threading.Lock()
         self._token = None
         self._refresh = None
         self.version = None  # заголовок ips-version с любого ответа сервера
         self.debug_hook = None
+        self._sleep = _sleep
 
     @property
     def base_url(self):
@@ -68,21 +102,38 @@ class IpsClient:
     def _request_locked(self, method, path, **kw):
         retry = kw.pop("_retry", True)
         no_auth_retry = kw.pop("_no_auth_retry", False)
-        for attempt in range(2):
+        internal = kw.pop("_internal", False)
+        max_attempts = 3 if retry else 1
+        backoff = (0.5, 1.0)
+        auth_retried = False
+        attempt = 0
+        while attempt < max_attempts:
             headers = dict(kw.pop("headers", {}))
             if self._token:
                 headers["Authorization"] = "Bearer " + self._token
             try:
                 resp = self._http.request(method, self._base + path, headers=headers, **kw)
+            except httpx.TimeoutException as e:
+                if not internal:
+                    self._debug_request(method, path, kw, error=e)
+                if attempt < max_attempts - 1:
+                    self._sleep(backoff[attempt])
+                    attempt += 1
+                    continue
+                raise IpsError(0, f"таймаут запроса к IPS ({type(e).__name__})", path) from None
             except httpx.HTTPError as e:
-                self._debug_request(method, path, kw, error=e)
-                if attempt == 0 and retry:
-                    time.sleep(0.3)
+                if not internal:
+                    self._debug_request(method, path, kw, error=e)
+                if attempt < max_attempts - 1:
+                    self._sleep(backoff[attempt])
+                    attempt += 1
                     continue
                 raise IpsError(0, f"сетевая ошибка: {type(e).__name__}", path) from None
             self._capture_version(resp)
-            self._debug_request(method, path, kw, response=resp)
-            if resp.status_code == 401 and attempt == 0 and not no_auth_retry:
+            if not internal:
+                self._debug_request(method, path, kw, response=resp)
+            if resp.status_code == 401 and not no_auth_retry and not auth_retried:
+                auth_retried = True
                 if self._refresh:
                     try:
                         self._refresh_tokens()
@@ -93,8 +144,14 @@ class IpsClient:
                 else:
                     self._authenticate()
                 continue
-            if resp.status_code >= 500 and attempt == 0 and retry:
-                time.sleep(0.3)
+            if resp.status_code == 429 and attempt < max_attempts - 1:
+                delay = _parse_retry_after(resp.headers.get("retry-after"))
+                self._sleep(delay if delay is not None else backoff[attempt])
+                attempt += 1
+                continue
+            if resp.status_code >= 500 and attempt < max_attempts - 1:
+                self._sleep(backoff[attempt])
+                attempt += 1
                 continue
             if resp.status_code >= 400:
                 raise IpsError(resp.status_code, resp.text[:500], path)
@@ -119,32 +176,41 @@ class IpsClient:
             self._authenticate()
 
     def _authenticate(self):
-        resp = self._http.post(
-            self._base + "/core/api/Auth/authenticate",
-            json={
-                "loginName": self._login,
-                "password": self._password,
-                "passwordType": "plainText",
-                "roleID": self._role_id,
-                "accessLevelID": self._access_level_id,
-            },
-        )
-        resp.raise_for_status()
+        path = "/core/api/Auth/authenticate"
+        try:
+            resp = self._http.post(
+                self._base + path,
+                json={
+                    "loginName": self._login,
+                    "password": self._password,
+                    "passwordType": "plainText",
+                    "roleID": self._role_id,
+                    "accessLevelID": self._access_level_id,
+                },
+            )
+        except httpx.HTTPError as e:
+            raise IpsError(0, f"сетевая ошибка: {type(e).__name__}", path) from None
+        if resp.status_code >= 400:
+            raise IpsError(resp.status_code, resp.text[:300], path)
         self._capture_version(resp)
         d = resp.json()
         self._token = d["accessToken"]
         self._refresh = d["refreshToken"]
 
     def _refresh_tokens(self):
-        resp = self._http.post(
-            self._base + "/core/api/Auth/refreshTokens",
-            json={
-                "accessToken": self._token,
-                "refreshToken": self._refresh,
-            },
-        )
+        path = "/core/api/Auth/refreshTokens"
+        try:
+            resp = self._http.post(
+                self._base + path,
+                json={
+                    "accessToken": self._token,
+                    "refreshToken": self._refresh,
+                },
+            )
+        except httpx.HTTPError as e:
+            raise IpsError(0, f"сетевая ошибка: {type(e).__name__}", path) from None
         if resp.status_code >= 400:
-            raise IpsError(resp.status_code, resp.text[:300], "/core/api/Auth/refreshTokens")
+            raise IpsError(resp.status_code, resp.text[:300], path)
         d = resp.json()
         self._token = d["accessToken"]
         self._refresh = d["refreshToken"]

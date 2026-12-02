@@ -1068,6 +1068,165 @@ def test_init_requires_valid_base_url():
                     os.environ[k] = v
 
 
+def test_429_retries_read_with_retry_after_and_backoff():
+    sleeps = []
+    responses = iter(
+        [
+            httpx.Response(429, headers={"retry-after": "2"}),
+            httpx.Response(429),
+            httpx.Response(200, json={"ok": 1}),
+        ]
+    )
+
+    c = ips.IpsClient("http://x", "u", "p", _sleep=sleeps.append)
+    c._token = "t"
+    c._http = handler_with(lambda request: next(responses))
+    assert c.request("GET", "/core/api/objects/1") == {"ok": 1}
+    assert sleeps == [2.0, 1.0]
+
+
+def test_429_malformed_and_clamped_retry_after():
+    assert ips._parse_retry_after("120") == 30.0
+    assert ips._parse_retry_after("-5") == 0.0
+    assert ips._parse_retry_after("bogus") is None
+    assert ips._parse_retry_after(None) is None
+    assert ips._parse_retry_after("Mon, 01 Jan 2001 00:00:00 GMT") == 0.0
+
+    sleeps = []
+    responses = iter([httpx.Response(429, headers={"retry-after": "bogus"}), httpx.Response(200, json={"ok": 1})])
+    c = ips.IpsClient("http://x", "u", "p", _sleep=sleeps.append)
+    c._token = "t"
+    c._http = handler_with(lambda request: next(responses))
+    assert c.request("GET", "/core/api/objects/1") == {"ok": 1}
+    assert sleeps == [0.5]
+
+
+def test_read_retries_exhausted_returns_429_error():
+    sleeps = []
+
+    def handler(request):
+        return httpx.Response(429)
+
+    c = ips.IpsClient("http://x", "u", "p", _sleep=sleeps.append)
+    c._token = "t"
+    c._http = handler_with(handler)
+    try:
+        c.request("GET", "/core/api/objects/1")
+    except ips.IpsError as e:
+        assert e.status == 429
+        assert "лимит" in str(e)
+    else:
+        raise AssertionError("ожидали IpsError")
+    assert sleeps == [0.5, 1.0]
+
+
+def test_timeout_maps_to_readable_ips_error():
+    sleeps = []
+
+    def handler(request):
+        raise httpx.ReadTimeout("boom", request=request)
+
+    c = ips.IpsClient("http://x", "u", "p", _sleep=sleeps.append)
+    c._token = "t"
+    c._http = handler_with(handler)
+    try:
+        c.request("GET", "/core/api/objects/1")
+    except ips.IpsError as e:
+        assert e.status == 0
+        assert "таймаут" in e.detail
+    else:
+        raise AssertionError("ожидали IpsError")
+    assert sleeps == [0.5, 1.0]
+    assert ips.IpsClient("http://x", "u", "p")._http.timeout == httpx.Timeout(
+        connect=10.0, read=30.0, write=30.0, pool=10.0
+    )
+
+
+def test_authenticate_error_raises_ips_error_without_secret():
+    for response in (httpx.Response(401), httpx.Response(500)):
+        c = ips.IpsClient("http://x", "user", "secret-password")
+        c._http = handler_with(lambda request, r=response: r)
+        try:
+            c._authenticate()
+        except ips.IpsError as e:
+            assert "secret-password" not in str(e)
+            assert "secret-password" not in e.detail
+        else:
+            raise AssertionError("ожидали IpsError")
+
+    def connect_error(request):
+        raise httpx.ConnectError("secret-password leaked in transport", request=request)
+
+    c = ips.IpsClient("http://x", "user", "secret-password")
+    c._http = handler_with(connect_error)
+    try:
+        c._authenticate()
+    except ips.IpsError as e:
+        assert "secret-password" not in str(e)
+        assert "secret-password" not in e.detail
+    else:
+        raise AssertionError("ожидали IpsError")
+
+
+def test_mutation_never_retries_on_429_500_or_timeout():
+    def check(response):
+        calls = []
+        sleeps = []
+
+        def handler(request):
+            calls.append(request.url.path)
+            return response
+
+        c = ips.IpsClient("http://x", "u", "p", _sleep=sleeps.append)
+        c._token = "t"
+        c._http = handler_with(handler)
+        try:
+            c.mutation("POST", "/core/api/objects", json={})
+        except ips.IpsError:
+            pass
+        else:
+            raise AssertionError("ожидали IpsError")
+        assert len(calls) == 1, calls
+        assert sleeps == [], sleeps
+
+    check(httpx.Response(429, headers={"retry-after": "1"}))
+    check(httpx.Response(500))
+
+    calls = []
+    sleeps = []
+
+    def timeout_handler(request):
+        calls.append(request.url.path)
+        raise httpx.ReadTimeout("boom", request=request)
+
+    c = ips.IpsClient("http://x", "u", "p", _sleep=sleeps.append)
+    c._token = "t"
+    c._http = handler_with(timeout_handler)
+    try:
+        c.mutation("POST", "/core/api/objects", json={})
+    except ips.IpsError:
+        pass
+    else:
+        raise AssertionError("ожидали IpsError")
+    assert len(calls) == 1, calls
+    assert sleeps == [], sleeps
+
+
+def test_internal_request_bypasses_debug_hook():
+    recorded = []
+
+    def handler(request):
+        return httpx.Response(200, json={"ok": 1})
+
+    c = ips.IpsClient("http://x", "u", "p")
+    c._token = "t"
+    c._http = handler_with(handler)
+    c.debug_hook = lambda method, path, kwargs, **result: recorded.append(path)
+    assert c.request("GET", "/x", _internal=True) == {"ok": 1}
+    assert c.request("GET", "/x") == {"ok": 1}
+    assert recorded == ["/x"]
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

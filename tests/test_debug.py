@@ -159,7 +159,7 @@ def test_debug_traces_retries_and_omits_authentication_bodies():
 
         client._http.close()
         client._http = httpx.Client(transport=httpx.MockTransport(flaky))
-        with patch("ips_mcp.ips.time.sleep"):
+        with patch.object(client, "_sleep"):
             call(server, "ips_get_object_type", {"type_id": 1270})
         record = events(tmp)[-1]
         assert [entry["status_code"] for entry in record["http"]] == [500, 200]
@@ -265,11 +265,11 @@ def test_debug_network_errors_and_broken_http_recorder_do_not_change_retry_polic
 
     with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as tmp:
         server, client = make_server(tmp, handler)
-        with patch("ips_mcp.ips.time.sleep"):
+        with patch.object(client, "_sleep"):
             result = call(server, "ips_get_object_type", {"type_id": 1270})
-        assert result["isError"] is True and len(requests) == 2
+        assert result["isError"] is True and len(requests) == 3
         (record,) = events(tmp)
-        assert record["status"] == "error" and len(record["http"]) == 2
+        assert record["status"] == "error" and len(record["http"]) == 3
         assert record["http"][0]["error"]["type"] == "ConnectError"
         assert "test-password" not in json.dumps(record)
         client._http.close()
