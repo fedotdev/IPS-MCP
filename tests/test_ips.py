@@ -1190,6 +1190,71 @@ def test_mutation_never_retries_on_429_500_or_timeout():
     assert sleeps == [], sleeps
 
 
+def test_all_tool_schemas_follow_standard(tmp_path):
+    from ips_mcp.server import McpServer
+
+    server = McpServer(
+        ips.IpsClient("http://x", "u", "p"),
+        {},
+        enable_write=True,
+        roles={"techno": 1, "prog": 2},
+        debug_dir=str(tmp_path),
+    )
+    tools = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"]["tools"]
+    assert tools, "tools/list пуст"
+    by_name = {t["name"]: t for t in tools}
+    for t in tools:
+        schema = t["inputSchema"]
+        assert schema["type"] == "object", t["name"]
+        assert schema.get("additionalProperties") is False, t["name"]
+        assert isinstance(t["description"], str) and t["description"].strip(), t["name"]
+
+    tree = by_name["ips_get_composition_tree"]["inputSchema"]["properties"]
+    assert tree["max_depth"] == {"type": "integer", "minimum": 1, "maximum": 20, "default": 3}
+    assert tree["max_nodes"] == {"type": "integer", "minimum": 1, "maximum": 5000, "default": 500}
+
+    for name in (
+        "ips_get_object_attributes",
+        "ips_get_composition",
+        "ips_get_composition_filtered",
+        "ips_get_relation_attributes",
+    ):
+        props = by_name[name]["inputSchema"]["properties"]
+        assert props["page"]["minimum"] == 1, name
+        assert props["page_size"]["minimum"] == 1 and props["page_size"]["maximum"] == 1000, name
+
+
+def test_composition_tree_validates_bounds_and_rejects_bools():
+    from ips_mcp.server import McpServer
+
+    server = McpServer(ips.IpsClient("http://x", "u", "p"), {})
+    call = server._by_name["ips_get_composition_tree"]["call"]
+    for bad in (
+        {"project_version_id": 1, "max_depth": 0},
+        {"project_version_id": 1, "max_depth": 21},
+        {"project_version_id": 1, "max_depth": True},
+        {"project_version_id": 1, "max_nodes": 0},
+        {"project_version_id": 1, "max_nodes": 5001},
+        {"project_version_id": 1, "max_nodes": False},
+    ):
+        try:
+            call(bad)
+        except ips.IpsError as e:
+            assert e.status == 400, bad
+        else:
+            raise AssertionError(f"граница не отклонена: {bad}")
+
+
+def test_initialize_reports_package_version():
+    from ips_mcp.server import McpServer
+
+    server = McpServer(ips.IpsClient("http://x", "u", "p"), {})
+    result = server.handle(
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"supportedProtocolVersions": ["2025-06-18"]}}
+    )
+    assert result["result"]["serverInfo"]["version"] == "0.2.0"
+
+
 def test_internal_request_bypasses_debug_hook():
     recorded = []
 

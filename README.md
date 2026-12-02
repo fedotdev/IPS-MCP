@@ -11,7 +11,8 @@ MCP-сервер для доступа к [IPS Web API](https://www.intermech.ru
 - **Read-only инструменты**: объекты, безопасный поиск, состав, связи, метаданные, жизненный цикл.
 - **Двухфазная запись** (опционально): `ips_prepare_* → ips_commit_*` для атрибута, checkout/finish checkout, создания объекта (в том числе по прототипу) и связи; одноразовое подтверждение.
 - **JWT-авторизация**: lazy-вход и refresh после `401` без гонок; повтор только на сетевые ошибки и 5xx, не на 4xx и не на запись.
-- **База знаний `gloss.db`**: ID типов/атрибутов/связей дополняются именами из сгенерированного справочника.
+- **Надёжность HTTP**: обработка `429` (`Retry-After` + экспоненциальный backoff), явные таймауты connect/read/write/pool, единые ошибки без стек-трейсов и без утечки секретов.
+- **Автокэш метаданных**: ID типов/атрибутов/связей/шагов ЖЦ дополняются именами через ленивый SQLite-кэш (`IPS_CACHE_DB`, `IPS_CACHE_TTL_HOURS`, сброс `ips_clear_metadata_cache`).
 - **`ftObjectLink` разворачивается** в `{id, objectType, objectTypeName, caption}` (до 10 ссылок на вызов).
 - **Пагинация** list-инструментов: `{items, total, page, page_size, has_more}`.
 - **Дерево состава** с лимитами глубины и числа узлов и защитой циклов.
@@ -23,18 +24,19 @@ MCP-сервер для доступа к [IPS Web API](https://www.intermech.ru
 
 | Домен | Инструмент |
 |---|---|
-| Сессия | `ips_get_current_user`, `ips_get_server_version` |
+| Сессия | `ips_get_current_user`, `ips_get_server_version`, `ips_set_role` |
 | Объекты | `ips_get_object`, `ips_get_object_attributes` |
 | Состав | `ips_get_composition`, `ips_get_composition_filtered`, `ips_get_composition_tree` |
 | Связи | `ips_get_relation`, `ips_get_relation_attributes` |
 | Метаданные | `ips_get_object_type`, `ips_get_attribute_type`, `ips_get_relation_type`, `ips_get_lifecycle` |
 | Поиск | `ips_search_objects` |
-| Запись* | `ips_prepare_checkout_object`, `ips_commit_checkout_object`, `ips_prepare_finish_checkout`, `ips_commit_finish_checkout`, update/create/create-by-prototype tools |
+| Кэш | `ips_clear_metadata_cache` |
+| Запись* | `ips_prepare_checkout_object` / `ips_commit_checkout_object`, `ips_prepare_finish_checkout` / `ips_commit_finish_checkout`, `ips_prepare_update_attribute` / `ips_commit_update_attribute`, `ips_prepare_create_object` / `ips_commit_create_object`, `ips_prepare_create_relation` / `ips_commit_create_relation` |
 | Локальные кейсы (`IPS_DEBUG_MODE=true`) | `ips_save_debug_case` |
 
 \* Все write tools доступны только при `IPS_ENABLE_WRITE=1`.
 
-> По умолчанию сервер — strictly read-only. Запись включена явным флагом и ограничена подтверждёнными операциями над атрибутами, объектами и связями.
+> По умолчанию сервер — strictly read-only. Запись включена явным флагом и ограничена подтверждёнными операциями над атрибутами, объектами и связями. Delete-инструменты отсутствуют.
 
 ## Требования
 
@@ -61,7 +63,7 @@ ips-mcp init --force                        # перезаписать
 ## Конфигурация
 
 Секреты и параметры собираются в единый файл `config.json` в корне проекта
-(в git не хранится; шаблон для копирования — `config.example.json`):
+(в git не хранится; шаблоны для копирования — `config.example.json` и `.env.example`):
 
 ```json
 {
@@ -70,7 +72,8 @@ ips-mcp init --force                        # перезаписать
   "IPS_BASE_URL": "http://your-ips-host:8080",
   "IPS_ROLE_TECHNO_ID": 0,
   "IPS_ROLE_PROG_ID": 0,
-  "IPS_GLOSS_DB": "gloss/generated/gloss.db",
+  "IPS_CACHE_DB": "metadata_cache.db",
+  "IPS_CACHE_TTL_HOURS": 24,
   "IPS_AUDIT_LOG": "",
   "IPS_ENABLE_WRITE": false,
   "IPS_DEBUG_MODE": false
@@ -78,10 +81,10 @@ ips-mcp init --force                        # перезаписать
 ```
 
 Файл ищется в корне проекта независимо от текущего каталога, другой путь задаётся
-переменной `IPS_CONFIG`. Относительные `IPS_GLOSS_DB` и `IPS_AUDIT_LOG` разрешаются
+переменной `IPS_CONFIG`. Относительные `IPS_CACHE_DB` и `IPS_AUDIT_LOG` разрешаются
 от каталога самого `config.json`, поэтому конфиг можно переносить вместе с проектом.
 Одноимённые переменные окружения имеют приоритет над файлом — секреты можно выносить
-из файла в env (CI/IDE и т.п.).
+из файла в env (CI/IDE и т.п.); пример — `.env.example`.
 
 | Поле / env | Обязательно | Описание |
 |---|---|---|
@@ -91,10 +94,15 @@ ips-mcp init --force                        # перезаписать
 | `IPS_ROLE_TECHNO_ID` | нет | ID роли для чтения (инструмент `ips_set_role {"role": "techno"}`); fallback — `IPS_ROLE_ID` |
 | `IPS_ROLE_PROG_ID` | нет | ID роли для записи (`ips_set_role {"role": "prog"}`); fallback — `IPS_ROLE_TECHNO_ID` |
 | `IPS_ROLE_ID` | нет | Устаревшее: роль при входе (по умолчанию `0`), если не заданы роли выше |
-| `IPS_GLOSS_DB` | нет | Путь к `gloss.db` (по умолчанию `gloss/generated/gloss.db`) |
+| `IPS_CACHE_DB` | нет | Путь к SQLite-кэшу метаданных (по умолчанию `metadata_cache.db`); `""` = только в памяти |
+| `IPS_CACHE_TTL_HOURS` | нет | Время жизни записей кэша в часах (по умолчанию `24`); `0` отключает автообогащение |
 | `IPS_AUDIT_LOG` | нет | Путь к JSONL-журналу вызовов (пусто = не писать) |
 | `IPS_ENABLE_WRITE` | нет | `true` включает write-инструменты |
 | `IPS_DEBUG_MODE` | нет | `true` включает подробный журнал и инструмент `ips_save_debug_case`; по умолчанию `false` |
+
+Кэш метаданных наполняется лениво через IPS Web API и хранит имена по ключу
+`base_url`. Сбросить его можно инструментом `ips_clear_metadata_cache` (read-only)
+или CLI-командой `ips-mcp clear-cache [--config <path>] [--all]` без запуска MCP-клиента.
 
 ### DEBUG MODE: накопление опыта для helper suite
 
@@ -169,8 +177,8 @@ ips_commit_update_attribute(request_id)
 
 ips_prepare_checkout_object(object_id) → ips_commit_checkout_object(request_id)
     → отдельный checkout; используйте полученный workingCopyId без изменений
-ips_prepare_create_by_prototype(prototype_id) → ips_commit_create_by_prototype(request_id)
-    → CreateByPrototype → commitCreation(relatedObjectIds из ответа API)
+ips_prepare_create_object(object_type_id|prototype_id, ...) → ips_commit_create_object(request_id)
+    → POST /objects → commitCreation; по prototype_id — CreateByPrototype → commitCreation(relatedObjectIds из ответа API)
 ips_prepare_finish_checkout(working_copy_id, action=checkin|cancel)
     → ips_commit_finish_checkout(request_id)
 ```
@@ -189,28 +197,42 @@ ips_prepare_finish_checkout(working_copy_id, action=checkin|cancel)
 > Комментарий к «Действиям над объектом» в IPS не передаётся: проверенный Swagger Web API
 > не содержит параметра комментария у этих endpoint'ов. Зачем сделано изменение — в аудит-логе MCP.
 
-## База знаний (gloss)
+## Кэш метаданных
 
-Имена типов, атрибутов и связей берутся из `gloss.db` (SQLite), который администратор генерирует
-из Excel-выгрузок IPS:
+Имена типов объектов, атрибутов, связей и шагов жизненного цикла подставляются
+автоматически: при первом обращении к ID сервер делает запрос к IPS Web API
+(`/core/api/metadata/.../{id}`) и сохраняет имя в локальном SQLite-кэше
+(`metadata_cache.db`, ключ — `base_url`). В пределах TTL (`IPS_CACHE_TTL_HOURS`,
+по умолчанию 24 ч) повторных запросов нет; при промахе объект/атрибут отдаётся
+с числовым ID без `*Name`.
 
-```bash
-pip install openpyxl
-python gloss/generate_gloss.py
-```
+Сброс кэша:
 
-Результат — `gloss/generated/gloss.db` + манифест сборки. Файлы сборки не хранятся в репозитории
-и воспроизводятся этой командой. Сервер работает и без справочника — просто без подстановки имён.
+- инструмент `ips_clear_metadata_cache` (опционально `kind`: `all`, `object_types`,
+  `attribute_types`, `relation_types`, `lifecycle_steps`) — read-only, чистит только
+  записи текущего `base_url`;
+- CLI без запуска MCP-клиента: `ips-mcp clear-cache [--config <path>] [--all]`
+  (`--all` чистит всю таблицу независимо от `IPS_BASE_URL`).
+
+`IPS_CACHE_TTL_HOURS=0` отключает автообогащение и чтение/запись кэша полностью.
+Сервер работает и без кэша — просто без подстановки имён.
 
 ## Тесты
 
 ```bash
-python tests/test_ips.py
-python tests/test_debug.py
+pip install -e ".[dev]"
+ruff check . && ruff format --check . && mypy src
+python -m pytest              # unit + интеграция, без live
+python -m pytest -m live      # read-only smoke против реального IPS
 ```
 
-Проверяются: вход и refresh по `401`, повтор сетевых ошибок, `cancelChanges` при падении write,
-пагинация, разворачивание ссылок и одноразовость подтверждения — на `httpx.MockTransport`, без реального сервера IPS.
+Юнит-тесты покрывают вход и refresh по `401`, повтор сетевых ошибок и `429`,
+`cancelChanges` при падении write, пагинацию, разворачивание ссылок, одноразовость
+подтверждения и стандарт MCP-схем — на `httpx.MockTransport`, без реального сервера IPS.
+Live-тесты (`tests/test_live.py`) помечены `@pytest.mark.live`, исключены из дефолтного
+прогона и требуют `config.json`/env (`IPS_BASE_URL`, `IPS_LOGIN`, `IPS_PASSWORD`);
+они read-only: `ips_get_current_user`, `ips_get_server_version`, `ips_get_lifecycle`,
+и при заданном `IPS_LIVE_OBJECT_ID` — `ips_get_object` + `ips_get_object_attributes`.
 DEBUG-проверки покрывают флаг и env-приоритет, запуск stdio из другого каталога,
 полные результаты/ошибки/ретраи, маскирование секретов, валидацию доказательств,
 различение preview/unknown/partial и сохранение исхода операции при сбое записи журнала.
@@ -221,15 +243,15 @@ DEBUG-проверки покрывают флаг и env-приоритет, з
 ```
 src/ips_mcp/
 ├── server.py      # MCP-сервер (stdio, JSON-RPC), реестр tools, write-flow, аудит
+├── cache.py       # ленивый SQLite-кэш имён метаданных (MetadataCache)
 ├── debug.py       # DEBUG-журнал, маскирование секретов, Markdown-кейсы
 └── ips.py         # HTTP-клиент IPS: JWT, ретраи, маппинг, пагинация, write
-gloss/
-├── generate_gloss.py   # генератор базы знаний из Excel
-└── generated/          # схема, план; сборка (gloss.db) игнорируется git
 docs/
 └── IPS-MCP-CONTRACT.md # контракт tool → endpoint, DTO, правила нормализации
 tests/test_ips.py
+tests/test_cache.py
 tests/test_debug.py
+tests/test_live.py
 ```
 
 ## Безопасность
@@ -241,6 +263,6 @@ tests/test_debug.py
 
 ## Ограничения
 
-- `gloss.db` привязан к конкретной базе IPS; между базами требуется повторная выгрузка.
+- Кэш метаданных привязан к конкретной базе IPS через `base_url`; между базами записи не смешиваются.
 - `ftObjectLink` разворачивается до 10 ссылок на вызов и возвращает `caption`, а не полный набор атрибутов.
 - При ошибке между create и commit состояние возвращается как `partial_unknown`; delete-компенсация не выполняется.

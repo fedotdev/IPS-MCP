@@ -19,11 +19,10 @@ Endpoint'ы подтверждены по Swagger; схемы DTO сверены
 
 | Tool | Метод | Endpoint | operationId |
 |---|---|---|---|
-| ips_auth_status | GET | /core/api/currentUsers/userInfo | CurrentUsers_GetCurrentUserInfo |
+| ips_get_current_user | GET | /core/api/currentUsers/userInfo | CurrentUsers_GetCurrentUserInfo |
+| ips_get_server_version | GET | /core/api/currentUsers/userInfo (заголовок ips-version) | CurrentUsers_GetCurrentUserInfo |
 | ips_get_object | GET | /core/api/objects/{objectId} | Objects_GetObject |
-| ips_get_object_info | GET | /core/api/objects/{objectId}/objectInfo | Objects_GetObjectInfo |
-| ips_get_object_attributes | GET | /core/api/objects/{objectId}/attributes | ObjectAttributes_GetAttributes |
-| ips_get_object_attribute_values | GET | /core/api/objects/{objectId}/attributesValues | ObjectAttributes_GetAttributesValues |
+| ips_get_object_attributes | GET | /core/api/objects/{objectId}/attributesValues | ObjectAttributes_GetAttributesValues |
 | ips_get_composition | POST | /core/api/objects/{projectVersionId}/composition | Objects_GetObjectComposition |
 | ips_get_composition_filtered | POST | /core/api/objects/{projectVersionId}/compositionWithParams | Objects_GetObjectCompositionWithParams |
 | ips_get_relation | GET | /core/api/relations/{relationId} | Relations_GetRelation |
@@ -33,9 +32,13 @@ Endpoint'ы подтверждены по Swagger; схемы DTO сверены
 | ips_get_relation_type | GET | /core/api/metadata/relationTypes/{id} | Metadata_GetRelationTypeById |
 | ips_get_lifecycle | GET | /core/api/metadata/lifeCycleSchemes | Metadata_GetLifeCycleSchemeList |
 | ips_search_objects | POST | /core/api/objects/select | Objects_GetSelectsObjects |
+| ips_set_role | POST | /core/api/Auth/authenticate (повторный вход с ролью) | Auth_Authenticate |
+| ips_clear_metadata_cache | — | локальный SQLite-кэш, HTTP не вызывается | — |
 
 `ips_get_composition_tree` — высокоуровневый инструмент (рекурсия по `ips_get_composition`),
 не отдельный endpoint; лимиты `maxDepth`/`maxNodes`/защита от циклов.
+`ips_set_role` доступен при заданных ролях (`techno`/`prog`); `ips_clear_metadata_cache`
+сбрасывает локальный кэш имён метаданных для текущего `base_url`.
 
 ## DTO (сверены с Swagger)
 
@@ -59,7 +62,7 @@ Swagger's `AttributeDto` exposes many response fields (including read-only field
 
 1. `ftObjectLink`/числовые ссылки на объект разворачивать в `{id, type, designation, name}`
    (реализовано: `resolvedValues` = `{id, objectType, objectTypeName, caption}`, лимит 10 ссылок на вызов).
-2. Числовые атрибуты маппить в имена через справочник `gloss.db` (подсказка), а актуальное значение — из Web API.
+2. Числовые атрибуты маппить в имена через локальный кэш метаданных (`MetadataCache`), а актуальное значение — из Web API.
 3. Всегда возвращать `objectID`/`id`/`versionID` рядом с читаемыми полями.
 4. Убирать внутренние служебные поля, вложенность > 2 уровней — уплощать/пагинировать.
 5. Пагинация list-инструментов: `{items, total, page, page_size, has_more}` (страницы 1-based, page_size 1..1000, default 50).
@@ -70,8 +73,7 @@ Swagger's `AttributeDto` exposes many response fields (including read-only field
 
 - `ips_prepare_update_attribute(object_id, attribute_id, value)` — читает текущее значение и возвращает preview + `request_id`, записи не выполняет;
 - `ips_commit_update_attribute(request_id)` — повторно проверяет старое значение, выполняет `checkout → edit → attributes → saveChanges → checkIn`, затем verify-read.
-- `ips_prepare_create_object` / `ips_commit_create_object` — POST `/objects` (`Objects_Create`), затем POST `/objects/{objectId}/commitCreation` (`Objects_CommitCreation`); commit response содержит `result.objectId` (integer).
-- `ips_prepare_create_by_prototype` / `ips_commit_create_by_prototype` — preview читает identity прототипа; commit выполняет `POST /core/api/objects/CreateByPrototype` (`Objects_CreateByPrototype`), сохраняет отрицательный `objectDto.objectID` и `relatedObjectIds`, затем передаёт их без преобразования в `POST /core/api/objects/{workingCopyId}/commitCreation`. Create и commit — два отдельных mutation; unknown/partial_unknown сверять read-only, не повторять.
+- `ips_prepare_create_object` / `ips_commit_create_object` — POST `/objects` (`Objects_Create`), затем POST `/objects/{objectId}/commitCreation` (`Objects_CommitCreation`); commit response содержит `result.objectId` (integer). Создание по прототипу (`prototype_id`) — тот же инструмент: preview читает identity прототипа; commit выполняет `POST /core/api/objects/CreateByPrototype` (`Objects_CreateByPrototype`), сохраняет отрицательный `objectDto.objectID` и `relatedObjectIds`, затем передаёт их без преобразования в `POST /core/api/objects/{workingCopyId}/commitCreation`. Create и commit — два отдельных mutation; unknown/partial_unknown сверять read-only, не повторять.
 - `ips_prepare_create_relation` / `ips_commit_create_relation` — POST `/relations` (`Relations_CreateRelation`) с `attributeValues[].attributeId` без автоматического checkout/checkin родителя.
 - `ips_prepare_checkout_object` / `ips_commit_checkout_object` — двухфазный отдельный checkout; identity (objectID, непустой objectGUID, objectType, caption и checkoutBy) проверяется до и после единственного mutation POST, а возвращённый workingCopyId сохраняется буквально.
 - `ips_prepare_finish_checkout` / `ips_commit_finish_checkout` — принимают только workingCopyId успешного checkout этого процесса; checkin делает saveChanges → checkIn, cancelChanges получает ровно `[workingCopyId]`. Перед mutation и после него выполняется identity-проверка; частичный/неизвестный исход не повторять.

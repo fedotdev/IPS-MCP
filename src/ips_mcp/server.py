@@ -4,6 +4,7 @@
 протокол MCP для фиксированного набора read-only tools закрывается stdlib.
 """
 
+import importlib.metadata
 import json
 import os
 import sys
@@ -34,6 +35,14 @@ DEFAULTS = {
 }
 
 PATH_FIELDS = ("IPS_CACHE_DB", "IPS_AUDIT_LOG")
+
+
+def _package_version():
+    """Версия установленного пакета; при недоступности метаданных — 0.2.0."""
+    try:
+        return importlib.metadata.version("ips-mcp")
+    except importlib.metadata.PackageNotFoundError:
+        return "0.2.0"
 
 
 def _valid_base_url(url):
@@ -157,7 +166,10 @@ def build_tools(client, gloss):
     tools = [
         {
             "name": "ips_search_objects",
-            "description": "Read-only поиск объектов одного типа по безопасному равенству.",
+            "description": (
+                "Поиск объектов одного типа по безопасному равенству (read-only). "
+                "record_count 1..1000 (default 50), до 100 атрибутов в выборке."
+            ),
             "schema": {
                 "type": "object",
                 "additionalProperties": False,
@@ -186,32 +198,39 @@ def build_tools(client, gloss):
         {
             "name": "ips_get_current_user",
             "description": "Показать пользователя, роль и уровень доступа текущей сессии IPS, без выдачи токенов.",
-            "schema": {"type": "object", "properties": {}, "required": []},
+            "schema": {"type": "object", "additionalProperties": False, "properties": {}, "required": []},
             "call": lambda c, g, a: c.request("GET", "/core/api/currentUsers/userInfo"),
         },
         {
             "name": "ips_get_server_version",
             "description": "Получить версию сервера IPS (заголовок ips-version) и адрес Web API.",
-            "schema": {"type": "object", "properties": {}, "required": []},
+            "schema": {"type": "object", "additionalProperties": False, "properties": {}, "required": []},
             "call": server_version,
         },
         {
             "name": "ips_get_object",
             "description": "Получить карточку объекта IPS по objectID (идентификатор версии). Возвращает ObjectDto.",
-            "schema": {"type": "object", "properties": {"object_id": {"type": "integer"}}, "required": ["object_id"]},
+            "schema": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"object_id": {"type": "integer"}},
+                "required": ["object_id"],
+            },
             "call": lambda c, g, a: ips.decorate_object(get_obj(f"/core/api/objects/{a['object_id']}"), g),
         },
         {
             "name": "ips_get_object_attributes",
             "description": (
-                "Получить значения атрибутов объекта IPS. Поддерживает пагинацию: page, page_size. Массив атрибутов."
+                "Получить значения атрибутов объекта IPS. Поддерживает пагинацию: page (1..), "
+                "page_size (1..1000, default 50). Массив атрибутов."
             ),
             "schema": {
                 "type": "object",
+                "additionalProperties": False,
                 "properties": {
                     "object_id": {"type": "integer"},
-                    "page": {"type": "integer"},
-                    "page_size": {"type": "integer"},
+                    "page": {"type": "integer", "minimum": 1},
+                    "page_size": {"type": "integer", "minimum": 1, "maximum": 1000},
                 },
                 "required": ["object_id"],
             },
@@ -227,13 +246,17 @@ def build_tools(client, gloss):
         },
         {
             "name": "ips_get_composition",
-            "description": "Получить состав объекта: пары object+relation. Поддерживает пагинацию: page, page_size.",
+            "description": (
+                "Получить состав объекта: пары object+relation. Поддерживает пагинацию: page (1..), "
+                "page_size (1..1000, default 50)."
+            ),
             "schema": {
                 "type": "object",
+                "additionalProperties": False,
                 "properties": {
                     "project_version_id": {"type": "integer"},
-                    "page": {"type": "integer"},
-                    "page_size": {"type": "integer"},
+                    "page": {"type": "integer", "minimum": 1},
+                    "page_size": {"type": "integer", "minimum": 1, "maximum": 1000},
                 },
                 "required": ["project_version_id"],
             },
@@ -249,16 +272,17 @@ def build_tools(client, gloss):
             "name": "ips_get_composition_filtered",
             "description": (
                 "Получить состав объекта с фильтром по типу связи и типам частей. "
-                "Поддерживает пагинацию: page, page_size."
+                "Поддерживает пагинацию: page (1..), page_size (1..1000, default 50)."
             ),
             "schema": {
                 "type": "object",
+                "additionalProperties": False,
                 "properties": {
                     "project_version_id": {"type": "integer"},
-                    "relation_type_id": {"type": "integer"},
-                    "part_type_ids": {"type": "array", "items": {"type": "integer"}},
-                    "page": {"type": "integer"},
-                    "page_size": {"type": "integer"},
+                    "relation_type_id": {"type": "integer", "minimum": 0},
+                    "part_type_ids": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                    "page": {"type": "integer", "minimum": 1},
+                    "page_size": {"type": "integer", "minimum": 1, "maximum": 1000},
                 },
                 "required": ["project_version_id"],
             },
@@ -280,7 +304,8 @@ def build_tools(client, gloss):
             "description": "Получить связь IPS по relationID.",
             "schema": {
                 "type": "object",
-                "properties": {"relation_id": {"type": "integer"}},
+                "additionalProperties": False,
+                "properties": {"relation_id": {"type": "integer", "minimum": 0}},
                 "required": ["relation_id"],
             },
             "call": lambda c, g, a: ips.decorate_relation(get_obj(f"/core/api/relations/{a['relation_id']}"), g),
@@ -288,14 +313,16 @@ def build_tools(client, gloss):
         {
             "name": "ips_get_relation_attributes",
             "description": (
-                "Получить значения атрибутов связи IPS по relationID. Поддерживает пагинацию: page, page_size."
+                "Получить значения атрибутов связи IPS по relationID. Поддерживает пагинацию: page (1..), "
+                "page_size (1..1000, default 50)."
             ),
             "schema": {
                 "type": "object",
+                "additionalProperties": False,
                 "properties": {
-                    "relation_id": {"type": "integer"},
-                    "page": {"type": "integer"},
-                    "page_size": {"type": "integer"},
+                    "relation_id": {"type": "integer", "minimum": 0},
+                    "page": {"type": "integer", "minimum": 1},
+                    "page_size": {"type": "integer", "minimum": 1, "maximum": 1000},
                 },
                 "required": ["relation_id"],
             },
@@ -312,7 +339,12 @@ def build_tools(client, gloss):
         {
             "name": "ips_get_object_type",
             "description": "Получить метаданные типа объекта IPS по числовому ID.",
-            "schema": {"type": "object", "properties": {"type_id": {"type": "integer"}}, "required": ["type_id"]},
+            "schema": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"type_id": {"type": "integer", "minimum": 0}},
+                "required": ["type_id"],
+            },
             "call": lambda c, g, a: c.request("GET", f"/core/api/metadata/objectTypes/{a['type_id']}"),
         },
         {
@@ -320,7 +352,8 @@ def build_tools(client, gloss):
             "description": "Получить метаданные атрибута IPS по числовому ID.",
             "schema": {
                 "type": "object",
-                "properties": {"attribute_id": {"type": "integer"}},
+                "additionalProperties": False,
+                "properties": {"attribute_id": {"type": "integer", "minimum": 0}},
                 "required": ["attribute_id"],
             },
             "call": lambda c, g, a: c.request("GET", f"/core/api/metadata/attributeTypes/{a['attribute_id']}"),
@@ -330,7 +363,8 @@ def build_tools(client, gloss):
             "description": "Получить метаданные типа связи IPS по числовому ID.",
             "schema": {
                 "type": "object",
-                "properties": {"relation_type_id": {"type": "integer"}},
+                "additionalProperties": False,
+                "properties": {"relation_type_id": {"type": "integer", "minimum": 0}},
                 "required": ["relation_type_id"],
             },
             "call": lambda c, g, a: c.request("GET", f"/core/api/metadata/relationTypes/{a['relation_type_id']}"),
@@ -338,21 +372,23 @@ def build_tools(client, gloss):
         {
             "name": "ips_get_lifecycle",
             "description": "Получить список схем жизненного цикла IPS.",
-            "schema": {"type": "object", "properties": {}, "required": []},
+            "schema": {"type": "object", "additionalProperties": False, "properties": {}, "required": []},
             "call": lambda c, g, a: c.request("GET", "/core/api/metadata/lifeCycleSchemes"),
         },
         {
             "name": "ips_get_composition_tree",
             "description": (
-                "Получить дерево состава рекурсивно с ограничением глубины (max_depth, default 3) "
-                "и числа узлов (max_nodes, default 500)."
+                "Получить дерево состава рекурсивно с ограничением глубины (max_depth, 1..20, default 3) "
+                "и числа узлов (max_nodes, 1..5000, default 500). Для плоского состава без рекурсии "
+                "используйте ips_get_composition."
             ),
             "schema": {
                 "type": "object",
+                "additionalProperties": False,
                 "properties": {
                     "project_version_id": {"type": "integer"},
-                    "max_depth": {"type": "integer", "default": 3},
-                    "max_nodes": {"type": "integer", "default": 500},
+                    "max_depth": {"type": "integer", "minimum": 1, "maximum": 20, "default": 3},
+                    "max_nodes": {"type": "integer", "minimum": 1, "maximum": 5000, "default": 500},
                 },
                 "required": ["project_version_id"],
             },
@@ -382,8 +418,21 @@ def build_tools(client, gloss):
 
 def _composition_tree(client, gloss, args):
     root = args["project_version_id"]
-    max_depth = int(args.get("max_depth") or 3)
-    max_nodes = int(args.get("max_nodes") or 500)
+    max_depth = args.get("max_depth", 3)
+    max_nodes = args.get("max_nodes", 500)
+    if (
+        isinstance(max_depth, bool)
+        or not isinstance(max_depth, int)
+        or not 1 <= max_depth <= 20
+        or isinstance(max_nodes, bool)
+        or not isinstance(max_nodes, int)
+        or not 1 <= max_nodes <= 5000
+    ):
+        raise ips.IpsError(
+            400,
+            "max_depth: 1..20 (default 3), max_nodes: 1..5000 (default 500)",
+            f"/core/api/objects/{root}/composition",
+        )
 
     def walk(version_id, depth):
         if len(out) >= max_nodes or depth > max_depth:
@@ -1209,7 +1258,12 @@ def build_write_tools(client, gloss, store):
                 ),
                 "schema": {
                     "type": "object",
-                    "properties": {"object_id": {"type": "integer"}, "attribute_id": {"type": "integer"}, "value": {}},
+                    "additionalProperties": False,
+                    "properties": {
+                        "object_id": {"type": "integer"},
+                        "attribute_id": {"type": "integer", "minimum": 0},
+                        "value": {},
+                    },
                     "required": ["object_id", "attribute_id", "value"],
                 },
                 "call": prepare,
@@ -1220,11 +1274,12 @@ def build_write_tools(client, gloss, store):
                 "name": "ips_commit_update_attribute",
                 "description": (
                     "Выполнить подтверждённое изменение атрибута; автоматический checkout/edit/save/checkin. "
-                    "Разовый (once)."
+                    "Разовый (once); при unknown/partial_unknown не повторять вслепую."
                 ),
                 "schema": {
                     "type": "object",
-                    "properties": {"request_id": {"type": "string"}},
+                    "additionalProperties": False,
+                    "properties": {"request_id": {"type": "string", "minLength": 1}},
                     "required": ["request_id"],
                 },
                 "call": commit,
@@ -1409,7 +1464,7 @@ class McpServer:
             result = {
                 "protocolVersion": offer,
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "ips-mcp", "version": "0.1.0"},
+                "serverInfo": {"name": "ips-mcp", "version": _package_version()},
             }
             if self._debug:
                 result["instructions"] = self._debug.instructions
