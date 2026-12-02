@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 from uuid import uuid4
 
 from . import ips
+from .cache import CACHE_KINDS, MetadataCache, clear_cache_db
 from .debug import DebugLog
 
 KNOWN_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -25,19 +26,35 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(_
 DEFAULTS = {
     "IPS_BASE_URL": "",
     "IPS_ROLE_ID": 0,
-    "IPS_GLOSS_DB": "gloss/generated/gloss.db",
+    "IPS_CACHE_DB": "metadata_cache.db",
+    "IPS_CACHE_TTL_HOURS": 24,
     "IPS_AUDIT_LOG": "",
     "IPS_ENABLE_WRITE": False,
     "IPS_DEBUG_MODE": False,
 }
 
-PATH_FIELDS = ("IPS_GLOSS_DB", "IPS_AUDIT_LOG")
+PATH_FIELDS = ("IPS_CACHE_DB", "IPS_AUDIT_LOG")
 
 
 def _valid_base_url(url):
     """http:// или https:// с непустым хостом."""
     parsed = urlparse(url.strip())
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def _parse_cache_ttl(raw):
+    """IPS_CACHE_TTL_HOURS -> float; нечисло или < 0 -> предупреждение и 24.0."""
+    if raw is None or str(raw).strip() == "":
+        return 24.0
+    try:
+        ttl = float(raw)
+    except ValueError:
+        sys.stderr.write(f"IPS-MCP: предупреждение: IPS_CACHE_TTL_HOURS={raw!r} не число; использую 24\n")
+        return 24.0
+    if ttl < 0:
+        sys.stderr.write(f"IPS-MCP: предупреждение: IPS_CACHE_TTL_HOURS={raw!r} < 0; использую 24\n")
+        return 24.0
+    return ttl
 
 
 def _audit_line(path, rec):
@@ -129,6 +146,13 @@ def build_tools(client, gloss):
                 {"attributeId": condition["attribute_id"], "relationalOperator": "equal", "value": condition["value"]}
             ]
         return c.request("POST", "/core/api/objects/select", json=body)
+
+    def clear_metadata_cache(c, g, a):
+        kind = a.get("kind", "all")
+        if kind != "all" and kind not in CACHE_KINDS:
+            raise ips.IpsError(400, f"неизвестный kind: {kind}", "/cache/clear")
+        cleared = g.clear(kind) if hasattr(g, "get_name") else 0
+        return {"baseUrl": c.base_url, "kind": kind, "cleared": cleared}
 
     tools = [
         {
@@ -333,6 +357,24 @@ def build_tools(client, gloss):
                 "required": ["project_version_id"],
             },
             "call": _composition_tree,
+        },
+        {
+            "name": "ips_clear_metadata_cache",
+            "description": (
+                "Сбросить локальный кэш имён метаданных (типы объектов, атрибуты, связи, шаги ЖЦ) "
+                "для текущего base_url. Read-only."
+            ),
+            "schema": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["all", "object_types", "attribute_types", "relation_types", "lifecycle_steps"],
+                    },
+                },
+            },
+            "call": clear_metadata_cache,
         },
     ]
     return [make(t) for t in tools]
@@ -1452,7 +1494,8 @@ CONFIG_ENV_KEYS = (
     "IPS_ROLE_ID",
     "IPS_ROLE_TECHNO_ID",
     "IPS_ROLE_PROG_ID",
-    "IPS_GLOSS_DB",
+    "IPS_CACHE_DB",
+    "IPS_CACHE_TTL_HOURS",
     "IPS_AUDIT_LOG",
     "IPS_ENABLE_WRITE",
     "IPS_DEBUG_MODE",
@@ -1479,7 +1522,7 @@ def read_config(path):
 def load_config(path):
     """Загружает config.json, заполняя окружение. Приоритет: явные env > файл.
 
-    Относительные IPS_GLOSS_DB / IPS_AUDIT_LOG разрешаются от каталога конфига,
+    Относительные IPS_CACHE_DB / IPS_AUDIT_LOG разрешаются от каталога конфига,
     иначе файл, скопированный из другого проекта, молча указывал бы в никуда.
     """
     data = read_config(path)
@@ -1517,11 +1560,19 @@ def run():
     role_techno = int(os.environ.get("IPS_ROLE_TECHNO_ID") or os.environ.get("IPS_ROLE_ID", DEFAULTS["IPS_ROLE_ID"]))
     role_prog = int(os.environ.get("IPS_ROLE_PROG_ID") or role_techno)
     role_id = int(os.environ.get("IPS_ROLE_ID") or role_techno)
-    gloss_db = os.environ.get("IPS_GLOSS_DB", os.path.join(PROJECT_ROOT, *DEFAULTS["IPS_GLOSS_DB"].split("/")))
+    config_dir = os.path.dirname(os.path.abspath(config_path))
+    raw_cache_db = os.environ.get("IPS_CACHE_DB")
+    if raw_cache_db is None:
+        cache_db = os.path.join(config_dir, DEFAULTS["IPS_CACHE_DB"])
+    elif raw_cache_db == "":
+        cache_db = ":memory:"
+    else:
+        cache_db = raw_cache_db
+    cache_ttl = _parse_cache_ttl(os.environ.get("IPS_CACHE_TTL_HOURS"))
     audit_path = os.environ.get("IPS_AUDIT_LOG")
     enable_write = os.environ.get("IPS_ENABLE_WRITE", "").strip().lower() in {"1", "true", "yes", "on"}
     debug_mode = os.environ.get("IPS_DEBUG_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
-    debug_dir = os.path.join(os.path.dirname(os.path.abspath(config_path)), "debug") if debug_mode else None
+    debug_dir = os.path.join(config_dir, "debug") if debug_mode else None
     if not login or not password:
         sys.stderr.write(
             "IPS_LOGIN и IPS_PASSWORD обязательны\n"
@@ -1534,10 +1585,10 @@ def run():
         sys.exit(2)
 
     client = ips.IpsClient(base, login, password, role_id=role_id)
-    gloss = ips.load_gloss(gloss_db) if os.path.exists(gloss_db) else {}
+    cache = MetadataCache(client, db_path=cache_db, ttl_hours=cache_ttl)
     server = McpServer(
         client,
-        gloss,
+        cache,
         audit_path=audit_path,
         enable_write=enable_write,
         roles={"techno": role_techno, "prog": role_prog},
@@ -1609,7 +1660,8 @@ def init_config(argv=None):
         "IPS_PASSWORD": os.environ.get("IPS_PASSWORD", ""),
         "IPS_BASE_URL": os.environ.get("IPS_BASE_URL", DEFAULTS["IPS_BASE_URL"]),
         "IPS_ROLE_ID": int(os.environ.get("IPS_ROLE_ID", DEFAULTS["IPS_ROLE_ID"])),
-        "IPS_GLOSS_DB": os.environ.get("IPS_GLOSS_DB", DEFAULTS["IPS_GLOSS_DB"]),
+        "IPS_CACHE_DB": os.environ.get("IPS_CACHE_DB", DEFAULTS["IPS_CACHE_DB"]),
+        "IPS_CACHE_TTL_HOURS": os.environ.get("IPS_CACHE_TTL_HOURS", DEFAULTS["IPS_CACHE_TTL_HOURS"]),
         "IPS_AUDIT_LOG": os.environ.get("IPS_AUDIT_LOG", DEFAULTS["IPS_AUDIT_LOG"]),
         "IPS_ENABLE_WRITE": os.environ.get("IPS_ENABLE_WRITE", "").lower() in {"1", "true", "yes", "on"},
         "IPS_DEBUG_MODE": os.environ.get("IPS_DEBUG_MODE", "").strip().lower() in {"1", "true", "yes", "on"},
@@ -1655,22 +1707,39 @@ def init_config(argv=None):
         json.dump(cfg, fh, ensure_ascii=False, indent=2)
         fh.write("\n")
 
-    gloss = cfg["IPS_GLOSS_DB"]
-    if gloss and not os.path.isabs(gloss):
-        gloss = os.path.join(os.path.dirname(os.path.abspath(path)), gloss)
-    note = "" if gloss and os.path.exists(gloss) else "  (справочник не найден — сервер стартует без имён)"
     sys.stderr.write(
         f"IPS-MCP: записан {path}\n"
-        f"  роль {cfg['IPS_ROLE_ID']}, {cfg['IPS_BASE_URL']}{note}\n"
+        f"  роль {cfg['IPS_ROLE_ID']}, {cfg['IPS_BASE_URL']}\n"
         "  Файл в .gitignore. Далее: ips-mcp  или подключите в opencode.json "
         '(type=local, command=["python","-m","ips_mcp.server"]).\n'
     )
     return 0
 
 
+def clear_cache_cli(argv=None):
+    """ips-mcp clear-cache: ручной сброс кэша метаданных без запуска MCP-клиента."""
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="ips-mcp clear-cache", add_help=True)
+    ap.add_argument("--config", default=None, help="путь к config.json")
+    ap.add_argument("--all", action="store_true", help="очистить весь кэш независимо от IPS_BASE_URL")
+    args = ap.parse_args(argv)
+
+    config_path = args.config or default_config_path()
+    load_config(config_path)
+    cache_db = os.environ.get("IPS_CACHE_DB") or ":memory:"
+    base_url = None if args.all else (os.environ.get("IPS_BASE_URL") or "").strip() or None
+    cleared = clear_cache_db(cache_db, base_url=base_url, kind="all")
+    sys.stderr.write(f"IPS-MCP: очищено записей кэша метаданных: {cleared}\n")
+    return 0
+
+
 def main():
-    if len(sys.argv) > 1 and sys.argv[1] == "init":
-        return init_config(sys.argv[2:])
+    if len(sys.argv) > 1:
+        if sys.argv[1] == "init":
+            return init_config(sys.argv[2:])
+        if sys.argv[1] == "clear-cache":
+            return clear_cache_cli(sys.argv[2:])
     run()
     return 0
 

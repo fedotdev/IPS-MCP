@@ -1,9 +1,8 @@
-"""HTTP-клиент к IPS Web API + справочник gloss + нормализация ответов."""
+"""HTTP-клиент к IPS Web API + нормализация ответов."""
 
 import datetime
 import email.utils
 import logging
-import sqlite3
 import threading
 import time
 
@@ -217,27 +216,30 @@ class IpsClient:
         log.info("token refreshed")
 
 
-def load_gloss(db_path):
-    conn = sqlite3.connect(db_path)
-    out = {
-        table: dict(conn.execute(f"SELECT id, name FROM {table}"))
-        for table in ("object_types", "attribute_types", "relation_types")
-    }
-    conn.close()
-    return out
+def _lookup_name(cache, kind, item_id):
+    """Имя по ID через MetadataCache.get_name или словарь-справочник (тесты)."""
+    if item_id is None:
+        return None
+    if hasattr(cache, "get_name"):
+        return cache.get_name(kind, item_id)
+    table = cache.get(kind) if isinstance(cache, dict) else None
+    return table.get(item_id) if isinstance(table, dict) else None
 
 
 def decorate_object(d, gloss):
     d = dict(d)
-    name = gloss["object_types"].get(d.get("objectType"))
+    name = _lookup_name(gloss, "object_types", d.get("objectType"))
     if name:
         d["objectTypeName"] = name
+    step = _lookup_name(gloss, "lifecycle_steps", d.get("lcStep"))
+    if step:
+        d["lcStepName"] = step
     return d
 
 
 def decorate_relation(d, gloss):
     d = dict(d)
-    name = gloss["relation_types"].get(d.get("relationType"))
+    name = _lookup_name(gloss, "relation_types", d.get("relationType"))
     if name:
         d["relationTypeName"] = name
     return d
@@ -248,7 +250,7 @@ def decorate_attrs(items, gloss):
     for it in items:
         it = dict(it)
         if not it.get("attributeName"):
-            it["attributeName"] = gloss["attribute_types"].get(it.get("attributeId"))
+            it["attributeName"] = _lookup_name(gloss, "attribute_types", it.get("attributeId"))
         out.append(it)
     return out
 
@@ -301,7 +303,7 @@ def resolve_object_links(client, gloss, attrs, cap=10):
                     {
                         "id": v,
                         "objectType": obj.get("objectType"),
-                        "objectTypeName": gloss["object_types"].get(obj.get("objectType")),
+                        "objectTypeName": _lookup_name(gloss, "object_types", obj.get("objectType")),
                         "caption": obj.get("caption"),
                     }
                 )

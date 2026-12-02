@@ -482,32 +482,6 @@ def test_create_by_prototype_preserves_related_working_copy_ids_once():
     assert len(calls) == before
 
 
-def test_read_sheet_streams_rows_and_keeps_report_header_skip():
-    import tempfile
-    from pathlib import Path
-
-    from openpyxl import Workbook
-
-    sys.path.insert(0, os.path.abspath("."))
-    from gloss.generate_gloss import COLUMNS, read_sheet
-
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "objects.xlsx"
-        wb = Workbook()
-        ws = wb.active
-        ws.append(["Report title"])
-        ws.append([title for _, title, _ in COLUMNS["object_types"]])
-        values = []
-        for field, _, _kind in COLUMNS["object_types"]:
-            value = 7 if field == "id" else "Test type" if field == "name" else None
-            values.append(value)
-        ws.append(values)
-        wb.save(path)
-
-        rows, _ = read_sheet(path, "object_types")
-        assert rows[0]["id"] == 7 and rows[0]["name"] == "Test type"
-
-
 def test_relation_transport_failure_is_partial_unknown_and_once():
     calls = []
     base = {"objectID": 2, "objectGUID": "g", "objectType": 7, "caption": "parent", "checkoutBy": 0}
@@ -958,8 +932,8 @@ def test_config_file_loading(tmpdir_factory=None):
                     os.environ[k] = v
 
 
-def test_relative_gloss_resolves_from_config_dir():
-    """Относительный IPS_GLOSS_DB разрешается от каталога config.json, а не cwd.
+def test_relative_cache_db_resolves_from_config_dir():
+    """Относительный IPS_CACHE_DB разрешается от каталога config.json, а не cwd.
 
     Иначе конфиг, скопированный из другого проекта, молча указывал бы в никуда.
     """
@@ -970,17 +944,17 @@ def test_relative_gloss_resolves_from_config_dir():
     with tempfile.TemporaryDirectory() as d:
         cfg = os.path.join(d, "config.json")
         with open(cfg, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps({"IPS_LOGIN": "u", "IPS_PASSWORD": "p", "IPS_GLOSS_DB": "gloss/generated/gloss.db"}))
-        old = os.environ.pop("IPS_GLOSS_DB", None)
+            fh.write(json.dumps({"IPS_LOGIN": "u", "IPS_PASSWORD": "p", "IPS_CACHE_DB": "metadata_cache.db"}))
+        old = os.environ.pop("IPS_CACHE_DB", None)
         try:
             load_config(cfg)
-            expected = os.path.normpath(os.path.join(d, "gloss", "generated", "gloss.db"))
-            assert os.environ["IPS_GLOSS_DB"] == expected, os.environ["IPS_GLOSS_DB"]
+            expected = os.path.normpath(os.path.join(d, "metadata_cache.db"))
+            assert os.environ["IPS_CACHE_DB"] == expected, os.environ["IPS_CACHE_DB"]
         finally:
             if old is None:
-                os.environ.pop("IPS_GLOSS_DB", None)
+                os.environ.pop("IPS_CACHE_DB", None)
             else:
-                os.environ["IPS_GLOSS_DB"] = old
+                os.environ["IPS_CACHE_DB"] = old
 
 
 def test_init_writes_config_and_never_clobbers():
@@ -994,7 +968,8 @@ def test_init_writes_config_and_never_clobbers():
         "IPS_PASSWORD",
         "IPS_BASE_URL",
         "IPS_ROLE_ID",
-        "IPS_GLOSS_DB",
+        "IPS_CACHE_DB",
+        "IPS_CACHE_TTL_HOURS",
         "IPS_AUDIT_LOG",
         "IPS_ENABLE_WRITE",
     )
@@ -1014,6 +989,8 @@ def test_init_writes_config_and_never_clobbers():
             assert data["IPS_LOGIN"] == "init_user"
             assert data["IPS_BASE_URL"] == "http://ips.test:8080"
             assert data["IPS_ROLE_ID"] == 42, data["IPS_ROLE_ID"]
+            assert data["IPS_CACHE_DB"] == "metadata_cache.db"
+            assert data["IPS_CACHE_TTL_HOURS"] == 24
             assert data["IPS_ENABLE_WRITE"] is False
 
             # повторный init без --force обязан отказаться и не тронуть файл
@@ -1041,7 +1018,8 @@ def test_init_requires_valid_base_url():
         "IPS_PASSWORD",
         "IPS_BASE_URL",
         "IPS_ROLE_ID",
-        "IPS_GLOSS_DB",
+        "IPS_CACHE_DB",
+        "IPS_CACHE_TTL_HOURS",
         "IPS_AUDIT_LOG",
         "IPS_ENABLE_WRITE",
     )

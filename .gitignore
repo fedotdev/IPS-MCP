@@ -1,6 +1,5 @@
 # SDK и крупные бинарные/внешние источники
 IPS SDK/
-gloss/*.xlsx
 
 # Python
 __pycache__/
@@ -8,11 +7,8 @@ __pycache__/
 .venv/
 *.egg-info/
 
-# Сгенерированная база знаний (воспроизводится: python gloss/generate_gloss.py)
-gloss/generated/.build/
-gloss/generated/gloss.db
-gloss/generated/*.json
-gloss/generated/GENERATE-MANIFEST.json
+# Локальный кэш метаданных (SQLite, рядом с config.json)
+metadata_cache.db*
 
 # Секреты
 .env

@@ -5,7 +5,8 @@
   "IPS_BASE_URL": "http://your-ips-host:8080",
   "IPS_ROLE_TECHNO_ID": 0,
   "IPS_ROLE_PROG_ID": 0,
-  "IPS_GLOSS_DB": "gloss/generated/gloss.db",
+  "IPS_CACHE_DB": "metadata_cache.db",
+  "IPS_CACHE_TTL_HOURS": 24,
   "IPS_AUDIT_LOG": "",
   "IPS_ENABLE_WRITE": false,
   "IPS_DEBUG_MODE": false
