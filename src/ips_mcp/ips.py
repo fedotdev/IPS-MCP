@@ -23,8 +23,7 @@ class IpsError(Exception):
         self.status = status
         self.detail = detail
         self.path = path
-        msg = ERROR_TEXTS.get(
-            status, f"IPS: ошибка HTTP {status}")
+        msg = ERROR_TEXTS.get(status, f"IPS: ошибка HTTP {status}")
         segments = [s for s in path.split("/") if s.lstrip("-").isdigit()]
         if segments:
             msg += f" (id={segments[-1]})"
@@ -74,14 +73,13 @@ class IpsClient:
             if self._token:
                 headers["Authorization"] = "Bearer " + self._token
             try:
-                resp = self._http.request(method, self._base + path,
-                                          headers=headers, **kw)
+                resp = self._http.request(method, self._base + path, headers=headers, **kw)
             except httpx.HTTPError as e:
                 self._debug_request(method, path, kw, error=e)
                 if attempt == 0 and retry:
                     time.sleep(0.3)
                     continue
-                raise IpsError(0, f"сетевая ошибка: {type(e).__name__}", path)
+                raise IpsError(0, f"сетевая ошибка: {type(e).__name__}", path) from None
             self._capture_version(resp)
             self._debug_request(method, path, kw, response=resp)
             if resp.status_code == 401 and attempt == 0 and not no_auth_retry:
@@ -108,8 +106,7 @@ class IpsClient:
         with self._lock:
             if not self._token:
                 self._authenticate()
-            return self._request_locked(method, path, _retry=False,
-                                        _no_auth_retry=True, **kw)
+            return self._request_locked(method, path, _retry=False, _no_auth_retry=True, **kw)
 
     def set_role(self, role_id):
         """Переключает роль и заново входит: токены привязаны к роли."""
@@ -122,13 +119,16 @@ class IpsClient:
             self._authenticate()
 
     def _authenticate(self):
-        resp = self._http.post(self._base + "/core/api/Auth/authenticate", json={
-            "loginName": self._login,
-            "password": self._password,
-            "passwordType": "plainText",
-            "roleID": self._role_id,
-            "accessLevelID": self._access_level_id,
-        })
+        resp = self._http.post(
+            self._base + "/core/api/Auth/authenticate",
+            json={
+                "loginName": self._login,
+                "password": self._password,
+                "passwordType": "plainText",
+                "roleID": self._role_id,
+                "accessLevelID": self._access_level_id,
+            },
+        )
         resp.raise_for_status()
         self._capture_version(resp)
         d = resp.json()
@@ -136,13 +136,15 @@ class IpsClient:
         self._refresh = d["refreshToken"]
 
     def _refresh_tokens(self):
-        resp = self._http.post(self._base + "/core/api/Auth/refreshTokens", json={
-            "accessToken": self._token,
-            "refreshToken": self._refresh,
-        })
+        resp = self._http.post(
+            self._base + "/core/api/Auth/refreshTokens",
+            json={
+                "accessToken": self._token,
+                "refreshToken": self._refresh,
+            },
+        )
         if resp.status_code >= 400:
-            raise IpsError(resp.status_code, resp.text[:300],
-                           "/core/api/Auth/refreshTokens")
+            raise IpsError(resp.status_code, resp.text[:300], "/core/api/Auth/refreshTokens")
         d = resp.json()
         self._token = d["accessToken"]
         self._refresh = d["refreshToken"]
@@ -201,7 +203,7 @@ def paged(items, page=1, page_size=50):
     page = max(1, page or 1)
     start = (page - 1) * page_size
     return {
-        "items": items[start:start + page_size],
+        "items": items[start : start + page_size],
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -229,12 +231,14 @@ def resolve_object_links(client, gloss, attrs, cap=10):
                     obj = client.request("GET", f"/core/api/objects/{v}").get("entity") or {}
                 except IpsError:
                     obj = {}
-                links.append({
-                    "id": v,
-                    "objectType": obj.get("objectType"),
-                    "objectTypeName": gloss["object_types"].get(obj.get("objectType")),
-                    "caption": obj.get("caption"),
-                })
+                links.append(
+                    {
+                        "id": v,
+                        "objectType": obj.get("objectType"),
+                        "objectTypeName": gloss["object_types"].get(obj.get("objectType")),
+                        "caption": obj.get("caption"),
+                    }
+                )
                 resolved += 1
                 if resolved >= cap:
                     break
@@ -260,28 +264,35 @@ def write_attribute(client, object_id, attribute_id, value):
     checked_in = False
     try:
         wc = client.mutation(
-            "POST", f"/core/api/objects/{object_id}/checkOut",
-            params={"isNeedToLogModificationHistory": True}, json={}).get("result")
+            "POST", f"/core/api/objects/{object_id}/checkOut", params={"isNeedToLogModificationHistory": True}, json={}
+        ).get("result")
         if isinstance(wc, bool) or not isinstance(wc, int):
-            raise IpsError(500, f"checkOut вернул неверный workingCopyId: {wc!r}",
-                           f"/core/api/objects/{object_id}/checkOut")
-        client.mutation("POST", f"/core/api/objects/{wc}/edit",
-                       params={"isNeedToLogModificationHistory": True}, json={})
-        client.mutation("POST", f"/core/api/objects/{wc}/attributes",
-                       json=[{"attributeID": attribute_id, "values": [value]}])
-        client.mutation("POST", f"/core/api/objects/{wc}/saveChanges",
-                       params={"isNeedToLogModificationHistory": True}, json={})
-        version = client.mutation("POST", f"/core/api/objects/{wc}/checkIn",
-                                 params={"isNeedToLogModificationHistory": True}, json={}).get("result")
+            raise IpsError(
+                500, f"checkOut вернул неверный workingCopyId: {wc!r}", f"/core/api/objects/{object_id}/checkOut"
+            )
+        client.mutation(
+            "POST", f"/core/api/objects/{wc}/edit", params={"isNeedToLogModificationHistory": True}, json={}
+        )
+        client.mutation(
+            "POST", f"/core/api/objects/{wc}/attributes", json=[{"attributeID": attribute_id, "values": [value]}]
+        )
+        client.mutation(
+            "POST", f"/core/api/objects/{wc}/saveChanges", params={"isNeedToLogModificationHistory": True}, json={}
+        )
+        version = client.mutation(
+            "POST", f"/core/api/objects/{wc}/checkIn", params={"isNeedToLogModificationHistory": True}, json={}
+        ).get("result")
         checked_in = True
         return {"objectId": object_id, "workingCopyId": wc, "versionId": version}
     except Exception:
         if not checked_in and isinstance(wc, int) and not isinstance(wc, bool):
             try:
-                client.mutation("POST", "/core/api/objects/cancelChanges",
-                               params={"isNeedToLogModificationHistory": True,
-                                       "isNeedToIgnoreExceptions": True},
-                               json=[wc])
+                client.mutation(
+                    "POST",
+                    "/core/api/objects/cancelChanges",
+                    params={"isNeedToLogModificationHistory": True, "isNeedToIgnoreExceptions": True},
+                    json=[wc],
+                )
             except Exception:
                 pass  # исходная ошибка важнее; незавершённый checkout виден в аудите
         raise

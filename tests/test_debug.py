@@ -29,8 +29,9 @@ def make_server(directory, handler, **kwargs):
 
 
 def call(server, name, arguments=None):
-    return server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                          "params": {"name": name, "arguments": arguments or {}}})["result"]
+    return server.handle(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments or {}}}
+    )["result"]
 
 
 def body(result):
@@ -38,8 +39,11 @@ def body(result):
 
 
 def events(directory):
-    return [json.loads(line) for path in Path(directory).glob("sessions/*.jsonl")
-            for line in path.read_text(encoding="utf-8").splitlines()]
+    return [
+        json.loads(line)
+        for path in Path(directory).glob("sessions/*.jsonl")
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
 
 
 def evidence_id(result):
@@ -47,8 +51,12 @@ def evidence_id(result):
 
 
 def test_debug_records_full_results_and_http_context_without_changing_response():
-    payload = {"id": 1006, "name": "Технологическая связь", "details": "я" * 2000,
-               "nested": [{"accessToken": "response-token", "values": [1, 2]}]}
+    payload = {
+        "id": 1006,
+        "name": "Технологическая связь",
+        "details": "я" * 2000,
+        "nested": [{"accessToken": "response-token", "values": [1, 2]}],
+    }
 
     def handler(request):
         return httpx.Response(200, json=payload, headers={"ips-version": "9.0.4.11310"})
@@ -57,13 +65,12 @@ def test_debug_records_full_results_and_http_context_without_changing_response()
         server, client = make_server(tmp, handler)
         result = call(server, "ips_get_relation_type", {"relation_type_id": 1006})
         assert body(result) == payload
-        record, = events(tmp)
+        (record,) = events(tmp)
         assert record["status"] == "ok"
         assert record["inputs"] == {"relation_type_id": 1006}
         assert record["output"]["details"] == payload["details"]
         assert record["output"]["nested"][0]["accessToken"] == "[REDACTED]"
-        assert record["source"] == {"base_url": "http://ips.test",
-                                    "ips_version": "9.0.4.11310", "role_id": 7}
+        assert record["source"] == {"base_url": "http://ips.test", "ips_version": "9.0.4.11310", "role_id": 7}
         assert record["http"][0]["path"] == "/core/api/metadata/relationTypes/1006"
         assert record["http"][0]["response"]["details"] == payload["details"]
         assert record["call_id"] == evidence_id(result)
@@ -73,8 +80,13 @@ def test_debug_records_full_results_and_http_context_without_changing_response()
 
 
 def test_debug_records_failures_and_redacts_secrets_in_inputs_and_details():
-    detail = json.dumps({"detail": "test-password test-access-token test-refresh-token",
-                         "accessToken": "unrelated-token", "reason": "Нет прав"})
+    detail = json.dumps(
+        {
+            "detail": "test-password test-access-token test-refresh-token",
+            "accessToken": "unrelated-token",
+            "reason": "Нет прав",
+        }
+    )
 
     def handler(request):
         return httpx.Response(403, text=detail)
@@ -84,10 +96,15 @@ def test_debug_records_failures_and_redacts_secrets_in_inputs_and_details():
         server, client = make_server(tmp, handler, audit_path=audit_path)
         failed = call(server, "ips_get_object", {"object_id": 42})
         assert failed["isError"] is True
-        unknown = call(server, "missing_tool", {
-            "password": "input-password", "nested": [{"Authorization": "Bearer auth-secret"}],
-            "note": 'password="inline-secret"; Bearer bearer-secret',
-        })
+        unknown = call(
+            server,
+            "missing_tool",
+            {
+                "password": "input-password",
+                "nested": [{"Authorization": "Bearer auth-secret"}],
+                "note": 'password="inline-secret"; Bearer bearer-secret',
+            },
+        )
         assert unknown["isError"] is True
         internal = call(server, "ips_get_object", {})
         assert internal["isError"] is True
@@ -98,9 +115,16 @@ def test_debug_records_failures_and_redacts_secrets_in_inputs_and_details():
         assert "Нет прав" in records[0]["error"]["detail"]
         assert records[2]["error"]["type"] == "KeyError"
         text = json.dumps(records, ensure_ascii=False) + audit_path.read_text(encoding="utf-8")
-        for secret in ("test-password", "test-access-token", "test-refresh-token",
-                       "unrelated-token", "input-password", "auth-secret",
-                       "inline-secret", "bearer-secret"):
+        for secret in (
+            "test-password",
+            "test-access-token",
+            "test-refresh-token",
+            "unrelated-token",
+            "input-password",
+            "auth-secret",
+            "inline-secret",
+            "bearer-secret",
+        ):
             assert secret not in text, secret
         client._http.close()
 
@@ -111,8 +135,7 @@ def test_debug_traces_retries_and_omits_authentication_bodies():
     def handler(request):
         calls.append(request.url.path)
         if request.url.path.endswith("/authenticate"):
-            return httpx.Response(200, json={"accessToken": "new-access-token",
-                                             "refreshToken": "new-refresh-token"})
+            return httpx.Response(200, json={"accessToken": "new-access-token", "refreshToken": "new-refresh-token"})
         if len(calls) == 1:
             return httpx.Response(401)
         return httpx.Response(200, json={"name": "ГТП"})
@@ -121,7 +144,7 @@ def test_debug_traces_retries_and_omits_authentication_bodies():
         server, client = make_server(tmp, handler)
         client._token = client._refresh = None
         call(server, "ips_get_object_type", {"type_id": 1270})
-        record, = events(tmp)
+        (record,) = events(tmp)
         assert [entry["status_code"] for entry in record["http"]] == [401, 200]
         assert len(calls) == 3
         text = json.dumps(record)
@@ -145,20 +168,26 @@ def test_debug_traces_retries_and_omits_authentication_bodies():
 
 
 def test_debug_cases_preserve_summary_and_real_evidence():
-    responses = [httpx.Response(403, text="Требуется другая роль"),
-                 httpx.Response(200, json={"id": 1006, "name": "Связь с ГТП"})]
+    responses = [
+        httpx.Response(403, text="Требуется другая роль"),
+        httpx.Response(200, json={"id": 1006, "name": "Связь с ГТП"}),
+    ]
 
     with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as tmp:
         server, client = make_server(tmp, lambda request: responses.pop(0))
         failed = call(server, "ips_get_relation_type", {"relation_type_id": 1006})
         success = call(server, "ips_get_relation_type", {"relation_type_id": 1006})
-        saved = call(server, "ips_save_debug_case", {
-            "title": "Связь ЕТП и ГТП",
-            "outcome": "success",
-            "summary": "Задача: проверить связь.\nНовый факт: тип 1006 — Связь с ГТП.\n"
-                       "Применимость: только эта база.\nСекрет test-password.",
-            "evidence_call_ids": [evidence_id(failed), evidence_id(success)],
-        })
+        saved = call(
+            server,
+            "ips_save_debug_case",
+            {
+                "title": "Связь ЕТП и ГТП",
+                "outcome": "success",
+                "summary": "Задача: проверить связь.\nНовый факт: тип 1006 — Связь с ГТП.\n"
+                "Применимость: только эта база.\nСекрет test-password.",
+                "evidence_call_ids": [evidence_id(failed), evidence_id(success)],
+            },
+        )
         assert not saved.get("isError"), saved
         path = Path(body(saved)["path"])
         assert path.parent == Path(tmp) / "cases"
@@ -177,12 +206,15 @@ def test_debug_rejects_fabricated_evidence_and_preview_as_success():
         server, client = make_server(tmp, lambda request: httpx.Response(500), enable_write=True)
         preview = call(server, "ips_prepare_create_object", {"object_type_id": 1270})
         assert events(tmp)[0]["status"] == "preview"
-        args = {"title": "Проверка", "outcome": "success", "summary": "Объект создан",
-                "evidence_call_ids": [evidence_id(preview)]}
+        args = {
+            "title": "Проверка",
+            "outcome": "success",
+            "summary": "Объект создан",
+            "evidence_call_ids": [evidence_id(preview)],
+        }
         assert call(server, "ips_save_debug_case", args)["isError"] is True
         for evidence in ([], ["0" * 32], "not-a-list"):
-            assert call(server, "ips_save_debug_case", {
-                **args, "evidence_call_ids": evidence})["isError"] is True
+            assert call(server, "ips_save_debug_case", {**args, "evidence_call_ids": evidence})["isError"] is True
         unknown = call(server, "ips_commit_create_object", {"request_id": body(preview)["request_id"]})
         assert body(unknown)["status"] == "unknown"
         args["evidence_call_ids"] = [evidence_id(preview), evidence_id(unknown)]
@@ -210,8 +242,11 @@ def test_debug_keeps_partial_and_rejected_write_outcomes():
         assert record["http"][-1]["response"] == "Ошибка commitCreation"
         client._http.close()
         identities = ["before", "changed"]
-        client._http = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(
-            200, json={"entity": {"objectID": 10, "objectGUID": identities.pop(0)}})))
+        client._http = httpx.Client(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json={"entity": {"objectID": 10, "objectGUID": identities.pop(0)}})
+            )
+        )
         preview = call(server, "ips_prepare_create_object", {"prototype_id": 10})
         result = call(server, "ips_commit_create_object", {"request_id": body(preview)["request_id"]})
         assert body(result)["status"] == "pre_send_rejected"
@@ -233,15 +268,18 @@ def test_debug_network_errors_and_broken_http_recorder_do_not_change_retry_polic
         with patch("ips_mcp.ips.time.sleep"):
             result = call(server, "ips_get_object_type", {"type_id": 1270})
         assert result["isError"] is True and len(requests) == 2
-        record, = events(tmp)
+        (record,) = events(tmp)
         assert record["status"] == "error" and len(record["http"]) == 2
         assert record["http"][0]["error"]["type"] == "ConnectError"
         assert "test-password" not in json.dumps(record)
         client._http.close()
-        client._http = httpx.Client(transport=httpx.MockTransport(
-            lambda request: httpx.Response(200, json={"name": "ГТП"})))
-        with patch.object(client, "debug_hook", side_effect=OSError("recorder unavailable")), \
-                patch("ips_mcp.ips.log.warning") as warning:
+        client._http = httpx.Client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"name": "ГТП"}))
+        )
+        with (
+            patch.object(client, "debug_hook", side_effect=OSError("recorder unavailable")),
+            patch("ips_mcp.ips.log.warning") as warning,
+        ):
             result = call(server, "ips_get_object_type", {"type_id": 1270})
         assert body(result) == {"name": "ГТП"}
         warning.assert_called_once()
@@ -283,7 +321,7 @@ def test_debug_config_and_init_support_flag_and_env_priority():
         os.environ["IPS_DEBUG_MODE"] = "false"
         load_config(str(path))
         assert os.environ["IPS_DEBUG_MODE"] == "false"
-        os.environ.update(IPS_LOGIN="tester", IPS_PASSWORD="test-password")
+        os.environ.update(IPS_LOGIN="tester", IPS_PASSWORD="test-password", IPS_BASE_URL="http://ips.test:8080")
         init_path = Path(tmp) / "init.json"
         with patch("sys.stderr", new_callable=io.StringIO):
             assert init_config(["--config", str(init_path)]) == 0
@@ -297,10 +335,11 @@ def test_debug_config_and_init_support_flag_and_env_priority():
 def test_debug_redaction_failure_does_not_change_successful_tool_result():
     with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as tmp:
         audit_path = Path(tmp) / "audit.jsonl"
-        server, client = make_server(tmp, lambda request: httpx.Response(200, json={"id": 1006}),
-                                     audit_path=audit_path)
-        with patch.object(server._debug, "redact", side_effect=ValueError("test-password")), \
-                patch("sys.stderr", new_callable=io.StringIO) as stderr:
+        server, client = make_server(tmp, lambda request: httpx.Response(200, json={"id": 1006}), audit_path=audit_path)
+        with (
+            patch.object(server._debug, "redact", side_effect=ValueError("test-password")),
+            patch("sys.stderr", new_callable=io.StringIO) as stderr,
+        ):
             result = call(server, "ips_get_relation_type", {"relation_type_id": 1006})
         assert body(result) == {"id": 1006}
         assert not audit_path.exists()
@@ -315,10 +354,16 @@ def test_debug_case_write_failure_reports_error_and_preserves_existing_file():
         result = call(server, "ips_get_relation_type", {"relation_type_id": 1006})
         blocked = Path(tmp) / "cases"
         blocked.write_text("existing file", encoding="utf-8")
-        saved = call(server, "ips_save_debug_case", {
-            "title": "Связь", "outcome": "success", "summary": "Прочитан тип связи",
-            "evidence_call_ids": [evidence_id(result)],
-        })
+        saved = call(
+            server,
+            "ips_save_debug_case",
+            {
+                "title": "Связь",
+                "outcome": "success",
+                "summary": "Прочитан тип связи",
+                "evidence_call_ids": [evidence_id(result)],
+            },
+        )
         assert saved["isError"] is True
         assert blocked.read_text(encoding="utf-8") == "existing file"
         assert events(tmp)[-1]["status"] == "error"
@@ -332,22 +377,42 @@ def test_stdio_flag_controls_debug_files_tools_and_instructions_from_other_cwd()
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "missing_tool"}},
     ]
-    for flag, override, enabled in ((False, None, False), (True, None, True),
-                                    (True, "false", False), (False, "true", True)):
+    for flag, override, enabled in (
+        (False, None, False),
+        (True, None, True),
+        (True, "false", False),
+        (False, "true", True),
+    ):
         with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as tmp:
             config_dir = Path(tmp) / "configuration"
             config_dir.mkdir()
             config_path = config_dir / "config.json"
-            config_path.write_text(json.dumps({"IPS_LOGIN": "tester", "IPS_PASSWORD": "test-password",
-                                               "IPS_DEBUG_MODE": flag}), encoding="utf-8")
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "IPS_LOGIN": "tester",
+                        "IPS_PASSWORD": "test-password",
+                        "IPS_BASE_URL": "http://ips.test:8080",
+                        "IPS_DEBUG_MODE": flag,
+                    }
+                ),
+                encoding="utf-8",
+            )
             env = {k: v for k, v in os.environ.items() if not k.startswith("IPS_")}
             env.update(IPS_CONFIG=str(config_path), PYTHONPATH=str(root / "src"), PYTHONUTF8="1")
             if override is not None:
                 env["IPS_DEBUG_MODE"] = override
-            proc = subprocess.run([sys.executable, "-m", "ips_mcp.server"],
-                                  input="\n".join(json.dumps(m) for m in messages) + "\n",
-                                  text=True, encoding="utf-8", capture_output=True, env=env,
-                                  cwd=tmp, timeout=20, check=False)
+            proc = subprocess.run(
+                [sys.executable, "-m", "ips_mcp.server"],
+                input="\n".join(json.dumps(m) for m in messages) + "\n",
+                text=True,
+                encoding="utf-8",
+                capture_output=True,
+                env=env,
+                cwd=tmp,
+                timeout=20,
+                check=False,
+            )
             assert proc.returncode == 0, proc.stderr
             replies = [json.loads(line)["result"] for line in proc.stdout.splitlines()]
             assert len(replies) == 3

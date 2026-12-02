@@ -79,7 +79,7 @@ Swagger's `AttributeDto` exposes many response fields (including read-only field
 
 `request_id` одноразовый. Mutation-запросы не повторяются автоматически, включая 401. Checkout/finish/relation approvals и active checkout store живут только в памяти процесса и теряются после рестарта; arbitrary ID после рестарта нельзя использовать. `pre_send_rejected` means creation did not reach the create endpoint; `unknown` after a create request means reconcile in IPS by type/attributes/time and do not blindly retry; `partial_unknown` means create succeeded but commitCreation is uncertain, so inspect that object before taking further action.
 
-Delete разрешён только для точной пары `objectID=1406301` и `objectGUID=25fe60ea-a218-4278-90f0-542128d7ef03`: preview читает объект и проверяет оба поля, commit повторяет проверку непосредственно перед единственным `POST /core/api/objects/{objectId}/delete` с `deleteMode=0` (Swagger: зарезервировано) и `isNeedToLogModificationHistory=true`. Relations/children отдельно не удаляются. Операция необратима, cascade semantics не проверена. Ответ `unknown` означает сверить объект через read-only `ips_get_object`, не повторять commit. Инструменты существуют только при `IPS_ENABLE_WRITE=1`. Кодовая allowlist не подтверждает, что текущая конфигурация подключена к безопасной тестовой базе; config.json не читался.
+Инструменты удаления (`ips_prepare_delete_object`, `ips_commit_delete_object`) удалены в v0.2.0: delete-операции через этот мост недоступны.
 
 Обязательное текстовое поле комментария не добавляется: проверенный Swagger IPS Web API 1.0 не содержит параметра комментария у этих endpoint'ов, поэтому нельзя гарантировать запись текста в колонку «Комментарии» журнала IPS.
 

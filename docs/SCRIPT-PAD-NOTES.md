@@ -78,7 +78,7 @@ HTTP-заголовком `ips-version` на **любой** ответ серв�
 ips-version: 9.0.4.11310
 ```
 
-Проверено против `http://192.168.80.70:8080`: заголовок присутствует на
+Проверено против `http://your-ips-host:8080`: заголовок присутствует на
 корне, на `/core/api/Auth/authenticate`,
 `/core/api/currentUsers/userInfo`, `/core/api/Bridge/GetPlugins` и даже на
 404.
@@ -88,7 +88,7 @@ ips-version: 9.0.4.11310
 Добавлен read-only инструмент `ips_get_server_version`, возвращает:
 
 ```json
-{ "baseUrl": "http://192.168.80.70:8080", "ipsVersion": "9.0.4.11310" }
+{ "baseUrl": "http://your-ips-host:8080", "ipsVersion": "9.0.4.11310" }
 ```
 
 ## 4. Внесённые изменения в проект D:\IPS\IPS-MCP

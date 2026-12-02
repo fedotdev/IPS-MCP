@@ -128,7 +128,7 @@ def read_sheet(path, table):
                 try:
                     rec[field] = int(v)
                 except (TypeError, ValueError):
-                    raise ValidationError(f"{path}: нечисловой ID {v!r}")
+                    raise ValidationError(f"{path}: нечисловой ID {v!r}") from None
             else:
                 rec[field] = v
         rows.append(rec)
@@ -155,7 +155,7 @@ def validate(rows, table, errors):
 
 
 def main():
-    for f, table, _ in FILES:
+    for f, _table, _ in FILES:
         src = ROOT / f
         if not src.exists():
             raise ValidationError(f"отсутствует исходный файл {src}")
@@ -232,8 +232,10 @@ def main():
     for p in ["gloss.db", "GENERATE-MANIFEST.json"]:
         shutil.copy2(BUILD / p, GENERATED / p)
 
-    print(f"OK: {counts['object_types']} object types, "
-          f"{counts['attribute_types']} attributes, {counts['relation_types']} relations")
+    print(
+        f"OK: {counts['object_types']} object types, "
+        f"{counts['attribute_types']} attributes, {counts['relation_types']} relations"
+    )
     print(f"    -> {GENERATED / 'gloss.db'}")
 
 
@@ -246,7 +248,7 @@ def smoke(conn):
         ("SELECT id, name FROM attribute_types WHERE id IN (9,10,1066,1032) ORDER BY id", 1066),
         ("SELECT id, name FROM object_types WHERE id IN (1075,1110,1212) ORDER BY id", 1075),
     ]
-    for q, expect in checks:
+    for q, _expect in checks:
         row = conn.execute(q).fetchone()
         if row is None:
             raise ValidationError(f"smoke-проверка не пройдена: {q}")

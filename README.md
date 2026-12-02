@@ -9,7 +9,7 @@ MCP-сервер для доступа к [IPS Web API](https://www.intermech.ru
 ## Возможности
 
 - **Read-only инструменты**: объекты, безопасный поиск, состав, связи, метаданные, жизненный цикл.
-- **Двухфазная запись** (опционально): `ips_prepare_* → ips_commit_*` для атрибута, checkout/finish checkout, создания объекта (в том числе по прототипу)/связи и узкого удаления; одноразовое подтверждение.
+- **Двухфазная запись** (опционально): `ips_prepare_* → ips_commit_*` для атрибута, checkout/finish checkout, создания объекта (в том числе по прототипу) и связи; одноразовое подтверждение.
 - **JWT-авторизация**: lazy-вход и refresh после `401` без гонок; повтор только на сетевые ошибки и 5xx, не на 4xx и не на запись.
 - **База знаний `gloss.db`**: ID типов/атрибутов/связей дополняются именами из сгенерированного справочника.
 - **`ftObjectLink` разворачивается** в `{id, objectType, objectTypeName, caption}` (до 10 ссылок на вызов).
@@ -29,10 +29,10 @@ MCP-сервер для доступа к [IPS Web API](https://www.intermech.ru
 | Связи | `ips_get_relation`, `ips_get_relation_attributes` |
 | Метаданные | `ips_get_object_type`, `ips_get_attribute_type`, `ips_get_relation_type`, `ips_get_lifecycle` |
 | Поиск | `ips_search_objects` |
-| Запись* | `ips_prepare_checkout_object`, `ips_commit_checkout_object`, `ips_prepare_finish_checkout`, `ips_commit_finish_checkout`, update/create/create-by-prototype tools и delete tools |
+| Запись* | `ips_prepare_checkout_object`, `ips_commit_checkout_object`, `ips_prepare_finish_checkout`, `ips_commit_finish_checkout`, update/create/create-by-prototype tools |
 | Локальные кейсы (`IPS_DEBUG_MODE=true`) | `ips_save_debug_case` |
 
-\* Все write tools доступны только при `IPS_ENABLE_WRITE=1`; delete allowlist — ровно objectID=1406301/objectGUID=25fe60ea-a218-4278-90f0-542128d7ef03.
+\* Все write tools доступны только при `IPS_ENABLE_WRITE=1`.
 
 > По умолчанию сервер — strictly read-only. Запись включена явным флагом и ограничена подтверждёнными операциями над атрибутами, объектами и связями.
 
@@ -67,9 +67,9 @@ ips-mcp init --force                        # перезаписать
 {
   "IPS_LOGIN": "user_name",
   "IPS_PASSWORD": "user_password",
-  "IPS_BASE_URL": "http://192.168.80.70:8080",
-  "IPS_ROLE_TECHNO_ID": 782041,
-  "IPS_ROLE_PROG_ID": 775358,
+  "IPS_BASE_URL": "http://your-ips-host:8080",
+  "IPS_ROLE_TECHNO_ID": 0,
+  "IPS_ROLE_PROG_ID": 0,
   "IPS_GLOSS_DB": "gloss/generated/gloss.db",
   "IPS_AUDIT_LOG": "",
   "IPS_ENABLE_WRITE": false,
@@ -87,9 +87,9 @@ ips-mcp init --force                        # перезаписать
 |---|---|---|
 | `IPS_LOGIN` | да | Имя пользователя IPS |
 | `IPS_PASSWORD` | да | Пароль пользователя IPS |
-| `IPS_BASE_URL` | нет | По умолчанию `http://192.168.80.70:8080` |
+| `IPS_BASE_URL` | да | Адрес IPS Web API (http:// или https://), например `http://your-ips-host:8080` |
 | `IPS_ROLE_TECHNO_ID` | нет | ID роли для чтения (инструмент `ips_set_role {"role": "techno"}`); fallback — `IPS_ROLE_ID` |
-| `IPS_ROLE_PROG_ID` | нет | ID роли для записи (`ips_set_role {"role": "prog"}`, в этой базе `775358` «Репликатор баз данных»); fallback — `IPS_ROLE_TECHNO_ID` |
+| `IPS_ROLE_PROG_ID` | нет | ID роли для записи (`ips_set_role {"role": "prog"}`); fallback — `IPS_ROLE_TECHNO_ID` |
 | `IPS_ROLE_ID` | нет | Устаревшее: роль при входе (по умолчанию `0`), если не заданы роли выше |
 | `IPS_GLOSS_DB` | нет | Путь к `gloss.db` (по умолчанию `gloss/generated/gloss.db`) |
 | `IPS_AUDIT_LOG` | нет | Путь к JSONL-журналу вызовов (пусто = не писать) |
@@ -185,7 +185,6 @@ ips_prepare_finish_checkout(working_copy_id, action=checkin|cancel)
 - Для безопасного изменения состава сначала выполните checkout родителя, передайте его workingCopyId как `project_version_id` при создании связи, затем завершите checkout через finish tools.
 - Checkin делает saveChanges, затем checkIn. При partial/unknown исходе ничего не повторяйте вслепую; проверьте состояние через read tools.
 - Checkout/finish и relation требуют активного checkout, записанного в памяти этого процесса; arbitrary workingCopyId отклоняется, а активные leases теряются после рестарта.
-- Удаление необратимо; cascade semantics не проверена. При `unknown`/`partial_unknown` проверьте состояние read-only через `ips_get_object`, не повторяйте вслепую.
 
 > Комментарий к «Действиям над объектом» в IPS не передаётся: проверенный Swagger Web API
 > не содержит параметра комментария у этих endpoint'ов. Зачем сделано изменение — в аудит-логе MCP.
