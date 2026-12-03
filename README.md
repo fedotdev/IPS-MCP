@@ -1,71 +1,89 @@
+<div align="center">
+
 # IPS-MCP
 
-MCP-сервер для доступа к [IPS Web API](https://www.intermech.ru/) — PLM/PDM платформе IPS 9.x.
-Сервер транслирует типизированные MCP-инструменты в вызовы Web API, нормализует ответы для LLM
-(числовые ID → читаемые имена, без служебных полей) и работает без клиентского IPS SDK.
+[[https://img.shields.io/github/actions/workflow/status/fedotdev/IPS-MCP/ci.yml?style=flat-square&label=CI]](https://github.com/fedotdev/IPS-MCP/actions/workflows/ci.yml)
+[https://img.shields.io/badge/Python-%3E%3D3.10-3776ab?style=flat-square&logo=python&logoColor=white]
+[https://img.shields.io/badge/version-0.3.0-blue?style=flat-square]
+[https://img.shields.io/badge/dependencies-httpx%20only-brightgreen?style=flat-square]
+[https://img.shields.io/badge/MCP-stdio%20%2F%20JSON--RPC%202.0-orange?style=flat-square]
 
-Протокол MCP реализован на стандартной библиотеке (JSON-RPC 2.0 поверх stdio) — MCP SDK не используется.
+**MCP-сервер, который подключает LLM-агентов к PLM/PDM-системе [Intermech IPS 9.x](https://www.intermech.ru/) через Web API, без клиентского IPS SDK и без MCP SDK.**
+
+[Возможности](#возможности) • [Быстрый старт](#быстрый-старт) • [Конфигурация](#конфигурация) • [Инструменты](#инструменты) • [Мета-диспетчер API](#мета-диспетчер-web-api) • [Запись](#двухфазная-запись) • [Режим отладки](#режим-отладки-debug) • [Разработка](#разработка-и-тесты)
+
+</div>
+
+**IPS-MCP** транслирует типизированные MCP-инструменты в запросы IPS Web API, нормализует ответы для LLM (разворачивает числовые ID метаданных в читаемые имена и ссылки `ftObjectLink` в карточки) и открывает доступ ко всем **744 операциям** Swagger API через компактный мета-диспетчер.
+
+> [!IMPORTANT]
+> По умолчанию сервер работает строго в режиме **read-only** (`IPS_ENABLE_WRITE=false`). Чтобы записывать данные, включите явный флаг: тогда операции проходят в два шага (`prepare → commit`) с одноразовым `request_id`.
 
 ## Возможности
 
-- **Read-only инструменты**: объекты, безопасный поиск, состав, связи, метаданные, жизненный цикл.
-- **Двухфазная запись** (опционально): `ips_prepare_* → ips_commit_*` для атрибута, checkout/finish checkout, создания объекта (в том числе по прототипу) и связи; одноразовое подтверждение.
-- **JWT-авторизация**: lazy-вход и refresh после `401` без гонок; повтор только на сетевые ошибки и 5xx, не на 4xx и не на запись.
-- **Надёжность HTTP**: обработка `429` (`Retry-After` + экспоненциальный backoff), явные таймауты connect/read/write/pool, единые ошибки без стек-трейсов и без утечки секретов.
-- **Автокэш метаданных**: ID типов/атрибутов/связей/шагов ЖЦ дополняются именами через ленивый SQLite-кэш (`IPS_CACHE_DB`, `IPS_CACHE_TTL_HOURS`, сброс `ips_clear_metadata_cache`).
-- **`ftObjectLink` разворачивается** в `{id, objectType, objectTypeName, caption}` (до 10 ссылок на вызов).
-- **Пагинация** list-инструментов: `{items, total, page, page_size, has_more}`.
-- **Дерево состава** с лимитами глубины и числа узлов и защитой циклов.
-- **JSONL-аудит** каждого вызова без токенов (`IPS_AUDIT_LOG`).
-- **DEBUG MODE** (`IPS_DEBUG_MODE`): полные результаты и HTTP-ответы в локальном журнале, кейсы с выводами и подтверждающими вызовами для helper suite.
-- **Мета-диспетчер Web API**: `ips_api_search` / `ips_api_describe` / `ips_api_call` (всегда) и `ips_api_prepare` / `ips_api_commit` (при записи) дают доступ ко всем 744 операциям IPS Web API через предсобранный каталог `api_catalog.json`, с сохранением бинарных/файловых ответов в `IPS_DOWNLOAD_DIR`.
-- Ошибки IPS возвращаются читаемым текстом (`IPS: атрибут 1066 не найден (id=1001)`), без стек-трейсов.
+- **Минималистичный стек**: Python 3.10+, JSON-RPC 2.0 поверх `stdio` на стандартной библиотеке. Единственная runtime-зависимость: `httpx`.
+- **Полное покрытие IPS Web API**: 5 инструментов мета-диспетчера работают с предсобранным каталогом `api_catalog.json` (744 операции, 44 тега) и не раздувают список MCP-тулов.
+- **Безопасные загрузки**: сервер стримит бинарные ответы в `IPS_DOWNLOAD_DIR`, проверяет лимит `IPS_MAX_DOWNLOAD_MB` на лету, блокирует path traversal и symlink-побеги и записывает файлы атомарно (`.tmp → replace`).
+- **Надёжный HTTP и JWT**: клиент авторизуется лениво и обновляет токен по `401` без гонок. Запросы повторяются только при сетевых сбоях, `429` (`Retry-After`) и `5xx`, но никогда при `4xx` и никогда при мутациях.
+- **Ленивый кэш метаданных**: локальный SQLite-кэш (`metadata_cache.db`) изолирует записи по `base_url`, хранит их в пределах TTL и сам подставляет названия типов объектов, атрибутов, связей и этапов ЖЦ.
+- **Читаемые ответы для LLM**: списки отдаются постранично (`{items, total, page, page_size, has_more}`), ссылки `ftObjectLink` разворачиваются до 10 штук на вызов, дерево состава обходится с лимитами и защитой от циклов, а ошибки приходят обычным текстом без стек-трейсов и токенов.
+- **Аудит и режим отладки**: сервер пишет JSONL-аудит вызовов (`IPS_AUDIT_LOG`), маскирует секреты и при `IPS_DEBUG_MODE=true` сохраняет проверяемые Markdown-кейсы.
 
-## Инструменты
+## Быстрый старт
 
-| Домен | Инструмент |
-|---|---|
-| Сессия | `ips_get_current_user`, `ips_get_server_version`, `ips_set_role` |
-| Объекты | `ips_get_object`, `ips_get_object_attributes` |
-| Состав | `ips_get_composition`, `ips_get_composition_filtered`, `ips_get_composition_tree` |
-| Связи | `ips_get_relation`, `ips_get_relation_attributes` |
-| Метаданные | `ips_get_object_type`, `ips_get_attribute_type`, `ips_get_relation_type`, `ips_get_lifecycle` |
-| Поиск | `ips_search_objects` |
-| Кэш | `ips_clear_metadata_cache` |
-| Диспетчер API | `ips_api_search`, `ips_api_describe`, `ips_api_call` (и `ips_api_prepare` / `ips_api_commit` при записи) |
-| Запись* | `ips_prepare_checkout_object` / `ips_commit_checkout_object`, `ips_prepare_finish_checkout` / `ips_commit_finish_checkout`, `ips_prepare_update_attribute` / `ips_commit_update_attribute`, `ips_prepare_create_object` / `ips_commit_create_object`, `ips_prepare_create_relation` / `ips_commit_create_relation` |
-| Локальные кейсы (`IPS_DEBUG_MODE=true`) | `ips_save_debug_case` |
+Для работы нужны Python **3.10+** и доступ к серверу **IPS Web API** (`http://` или `https://`).
 
-\* Все write tools доступны только при `IPS_ENABLE_WRITE=1`.
-
-> По умолчанию сервер — strictly read-only. Запись включена явным флагом и ограничена подтверждёнными операциями над атрибутами, объектами и связями. Delete-инструменты отсутствуют.
-
-## Требования
-
-- Python 3.10+
-- `httpx` — единственная зависимость
-
-## Установка
+### Установка и настройка
 
 ```bash
 pip install -e .
 ips-mcp init
 ```
 
-`init` создаёт `config.json` в корне проекта, читая значения из одноимённых переменных
-окружения, а недостающие (`IPS_LOGIN`, `IPS_PASSWORD`) спрашивает в терминале.
-Пароль вводится без отображения. Существующий `config.json` не перезаписывается
-без `--force` — в нём пароль.
+Команда `ips-mcp init` создаёт `config.json` в корне проекта. Значения она берёт из одноимённых переменных окружения, а недостающие (`IPS_LOGIN`, `IPS_PASSWORD`, `IPS_BASE_URL`) спрашивает в терминале, скрывая ввод пароля.
 
 ```bash
-ips-mcp init --config /path/to/config.json   # другой путь
-ips-mcp init --force                        # перезаписать
+ips-mcp init --config /path/to/config.json   # создать по другому пути
+ips-mcp init --force                         # перезаписать существующий файл
 ```
+
+> [!NOTE]
+> Существующий `config.json` не перезаписывается без `--force` и исключён из git (`.gitignore`).
+
+### Подключение к OpenCode
+
+Добавьте сервер в `opencode.json`. Рекомендуемый ключ: `intermech-plm`, чтобы избежать дублирования `ips.ips_*`:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "intermech-plm": {
+      "type": "local",
+      "command": ["python", "-m", "ips_mcp.server"],
+      "environment": {
+        "PYTHONPATH": "src"
+      }
+    }
+  }
+}
+```
+
+> [!TIP]
+> Не дублируйте `IPS_BASE_URL` и `IPS_ROLE_*` заглушками в `opencode.json`: переменные окружения имеют приоритет над `config.json` и перекроют реальные настройки.
+
+### Ручной запуск
+
+```bash
+ips-mcp                     # точка входа после pip install -e .
+python -m ips_mcp.server    # запуск напрямую из любого каталога
+```
+
+Сервер читает JSON-RPC 2.0 запросы из `stdin` построчно, отвечает в `stdout` и выводит диагностику в `stderr`.
 
 ## Конфигурация
 
-Секреты и параметры собираются в единый файл `config.json` в корне проекта
-(в git не хранится; шаблоны для копирования — `config.example.json` и `.env.example`):
+Шаблоны конфига лежат в [`config.example.json`](config.example.json) и [`.env.example`](.env.example).
 
 ```json
 {
@@ -84,216 +102,128 @@ ips-mcp init --force                        # перезаписать
 }
 ```
 
-Файл ищется в корне проекта независимо от текущего каталога, другой путь задаётся
-переменной `IPS_CONFIG`. Относительные `IPS_CACHE_DB` и `IPS_AUDIT_LOG` разрешаются
-от каталога самого `config.json`, поэтому конфиг можно переносить вместе с проектом.
-Одноимённые переменные окружения имеют приоритет над файлом — секреты можно выносить
-из файла в env (CI/IDE и т.п.); пример — `.env.example`.
+По умолчанию сервер ищет `<корень проекта>/config.json`, а другой путь задаёт переменная `IPS_CONFIG`. Относительные пути `IPS_CACHE_DB`, `IPS_AUDIT_LOG` и `IPS_DOWNLOAD_DIR` разрешаются от каталога `config.json`. Одноимённые переменные окружения всегда перекрывают значения из файла.
 
-| Поле / env | Обязательно | Описание |
+| Переменная / поле | Обязательно | По умолчанию | Описание |
+|---|---|---|---|
+| `IPS_BASE_URL` | да | нет | Адрес IPS Web API (`http://` или `https://`), например `http://your-ips-host:8080` |
+| `IPS_LOGIN` | да | нет | Логин сервисного аккаунта IPS |
+| `IPS_PASSWORD` | да | нет | Пароль сервисного аккаунта IPS |
+| `IPS_ROLE_TECHNO_ID` | нет | `IPS_ROLE_ID` | ID роли для чтения (`ips_set_role {"role": "techno"}`) |
+| `IPS_ROLE_PROG_ID` | нет | `IPS_ROLE_TECHNO_ID` | ID роли для записи (`ips_set_role {"role": "prog"}`) |
+| `IPS_ROLE_ID` | нет | `0` | Устаревшее: роль при входе, если не заданы роли выше |
+| `IPS_CACHE_DB` | нет | `metadata_cache.db` | Путь к SQLite-кэшу метаданных (`""`: только в памяти) |
+| `IPS_CACHE_TTL_HOURS` | нет | `24` | TTL записей кэша в часах (`0` отключает автообогащение) |
+| `IPS_AUDIT_LOG` | нет | `""` | Путь к JSONL-журналу вызовов (пусто: отключено) |
+| `IPS_ENABLE_WRITE` | нет | `false` | `1`/`true`/`yes`/`on` включает write-инструменты |
+| `IPS_DEBUG_MODE` | нет | `false` | `1`/`true`/`yes`/`on` включает DEBUG-журнал и `ips_save_debug_case` |
+| `IPS_DOWNLOAD_DIR` | нет | `downloads` | Каталог, куда сохраняются файлы через `save_to` |
+| `IPS_MAX_DOWNLOAD_MB` | нет | `50` | Лимит размера скачиваемого ответа в МБ (`1..500`) |
+
+> [!NOTE]
+> Инструмент `ips_set_role` регистрируется, только если задан `IPS_ROLE_TECHNO_ID` или `IPS_ROLE_PROG_ID`.
+
+## Инструменты
+
+При включённых ролях, записи и отладке сервер регистрирует **32 инструмента** (подробный контракт и DTO описаны в [`docs/IPS-MCP-CONTRACT.md`](docs/IPS-MCP-CONTRACT.md)):
+
+| Домен | Инструменты | Режим |
 |---|---|---|
-| `IPS_LOGIN` | да | Имя пользователя IPS |
-| `IPS_PASSWORD` | да | Пароль пользователя IPS |
-| `IPS_BASE_URL` | да | Адрес IPS Web API (http:// или https://), например `http://your-ips-host:8080` |
-| `IPS_ROLE_TECHNO_ID` | нет | ID роли для чтения (инструмент `ips_set_role {"role": "techno"}`); fallback — `IPS_ROLE_ID` |
-| `IPS_ROLE_PROG_ID` | нет | ID роли для записи (`ips_set_role {"role": "prog"}`); fallback — `IPS_ROLE_TECHNO_ID` |
-| `IPS_ROLE_ID` | нет | Устаревшее: роль при входе (по умолчанию `0`), если не заданы роли выше |
-| `IPS_CACHE_DB` | нет | Путь к SQLite-кэшу метаданных (по умолчанию `metadata_cache.db`); `""` = только в памяти |
-| `IPS_CACHE_TTL_HOURS` | нет | Время жизни записей кэша в часах (по умолчанию `24`); `0` отключает автообогащение |
-| `IPS_AUDIT_LOG` | нет | Путь к JSONL-журналу вызовов (пусто = не писать) |
-| `IPS_ENABLE_WRITE` | нет | `true` включает write-инструменты |
-| `IPS_DEBUG_MODE` | нет | `true` включает подробный журнал и инструмент `ips_save_debug_case`; по умолчанию `false` |
-| `IPS_DOWNLOAD_DIR` | нет | Каталог сохранения бинарных/файловых ответов (по умолчанию `downloads`; относительный путь — от каталога `config.json`) |
-| `IPS_MAX_DOWNLOAD_MB` | нет | Максимальный размер скачиваемого файла в МБ (`1..500`, по умолчанию `50`; невалидное значение → предупреждение и `50`) |
+| Сессия и роли | `ips_get_current_user`, `ips_get_server_version`, `ips_set_role` | read-only |
+| Объекты | `ips_get_object`, `ips_get_object_attributes` | read-only |
+| Состав | `ips_get_composition`, `ips_get_composition_filtered`, `ips_get_composition_tree` | read-only |
+| Связи | `ips_get_relation`, `ips_get_relation_attributes` | read-only |
+| Метаданные и поиск | `ips_get_object_type`, `ips_get_attribute_type`, `ips_get_relation_type`, `ips_get_lifecycle`, `ips_search_objects` | read-only |
+| Кэш метаданных | `ips_clear_metadata_cache` | read-only |
+| Мета-диспетчер API | `ips_api_search`, `ips_api_describe`, `ips_api_call` | read-only |
+| Мета-диспетчер API (запись) | `ips_api_prepare`, `ips_api_commit` | `IPS_ENABLE_WRITE=true` |
+| Специализированная запись | `ips_prepare_checkout_object` / `ips_commit_checkout_object`, `ips_prepare_finish_checkout` / `ips_commit_finish_checkout`, `ips_prepare_update_attribute` / `ips_commit_update_attribute`, `ips_prepare_create_object` / `ips_commit_create_object`, `ips_prepare_create_relation` / `ips_commit_create_relation` | `IPS_ENABLE_WRITE=true` |
+| Локальные кейсы | `ips_save_debug_case` | `IPS_DEBUG_MODE=true` |
 
-Кэш метаданных наполняется лениво через IPS Web API и хранит имена по ключу
-`base_url`. Сбросить его можно инструментом `ips_clear_metadata_cache` (read-only)
-или CLI-командой `ips-mcp clear-cache [--config <path>] [--all]` без запуска MCP-клиента.
+## Мета-диспетчер Web API
 
-Инструмент `ips_set_role` регистрируется, только если задан `IPS_ROLE_TECHNO_ID`
-или `IPS_ROLE_PROG_ID`; без этих ролей переключение роли недоступно.
+Пять инструментов дают доступ ко всем **744 операциям** (44 тега) IPS Web API через предсобранный каталог `src/ips_mcp/api_catalog.json`:
 
-### DEBUG MODE: накопление опыта для helper suite
+- **`ips_api_search`**: ищет операции по тексту, тегу, HTTP-методу и классу доступа (`read`/`write`/`blocked`) с пагинацией.
+- **`ips_api_describe`**: возвращает карточку операции (путь, `path_params`, `query_params`, схему тела запроса, `access`, `risk`/`block_reason` и флаг `binary_response`).
+- **`ips_api_call`**: выполняет только `read`-операции (`GET` и проверенный allowlist read-`POST`).
+- **`ips_api_prepare` и `ips_api_commit`**: выполняют `write`-операции в два шага (работают только при `IPS_ENABLE_WRITE=true`).
 
-В `config.json` установите `"IPS_DEBUG_MODE": true` и перезапустите процесс MCP.
-Переменная окружения `IPS_DEBUG_MODE` имеет приоритет; как и для write-флага,
-значения `1`, `true`, `yes`, `on` включают режим. При `false` новый журнал не ведётся,
-инструмент сохранения кейсов не регистрируется. Уже сохранённые материалы остаются доступными.
+### Классификация и безопасность каталога
 
-Сервер создаёт каталог `debug` **рядом с используемым config.json**, независимо от рабочего каталога:
+Каталог классифицирован по правилу **default-write**: 516 `read`, 216 `write` и 12 `blocked`. Операции `Auth`/`Sso` (6 шт.) и загрузки `multipart/form-data` (6 шт.) всегда заблокированы.
 
-```text
-debug/
-├── sessions/<UTC-время>-<session-id>.jsonl  # автоматически: каждый tools/call
-└── cases/<case-id>.md                     # итог задачи через ips_save_debug_case
-```
+Чтобы сохранить бинарный или крупный ответ на диск, передайте относительный путь `save_to` внутри `IPS_DOWNLOAD_DIR`. До отправки HTTP-запроса сервер отклоняет `..`, абсолютные пути, Windows drive/UNC, symlink-побеги и существующие файлы без `overwrite: true`. Сырые байты не попадают ни в MCP-ответ, ни в DEBUG-журнал: клиент получает только метаданные (`saved_path`, `size_bytes`, `content_type`, `sha256`).
 
-- Журнал сохраняет параметры, полный результат или ошибку, длительность, базу IPS,
-  версию сервера, роль, последовательность HTTP-запросов/ответов и повторных попыток.
-  Записываются именно полученные данные: пагинация и лимиты обхода остаются действующими.
-- Каждый ответ получает `DEBUG evidence_call_id` в отдельном текстовом блоке и
-  `_meta.ips_debug` с ID вызова, сессии и путём к журналу. Основной JSON-ответ сохраняет свой формат.
-- Помощник получает инструкцию в `initialize` и напоминание в ответах: после задачи
-  сравнить находки с helper suite и существующими кейсами, вызвать `ips_save_debug_case`
-  с заголовком, итогом, выводами и ID подтверждающих вызовов. `summary` должен описывать
-  задачу, рабочие шаги, неудачные попытки, новые факты и границы применимости.
-- Итоги кейсов: `success`, `failure`, `partial`, `unknown`. Сервер подставляет реальные
-  записи текущего процесса в порядке выполнения. Выдуманные ID отклоняются;
-  `preview`, ошибка или неизвестный исход завершающего вызова не подтверждают `success`.
-  Успешный вызов подтверждает ответ API; достижение цели задачи оценивает помощник.
-- Автоматический журнал работает даже без итогового кейса. Семантическое сравнение
-  с руководствами и формулировку выводов выполняет помощник через инструмент,
-  а не Python-сервер. Сохранение кейса пишет только локальный файл и доступно
-  независимо от `IPS_ENABLE_WRITE`.
-- Тела запросов/ответов аутентификации и HTTP-заголовки не журналируются.
-  Поля с именами password/token/secret и известные секреты текущего клиента маскируются
-  в журнале, кейсах и, при включённом DEBUG, в обычном аудите.
-- Ошибка DEBUG-журнала отмечается в stderr и дополнительном блоке ответа; она
-  не меняет результат операции IPS и не повторяет её. Если не удалось записать
-  итоговый кейс, `ips_save_debug_case` возвращает ошибку.
+## Двухфазная запись
 
-Журналы и кейсы содержат данные предприятия, не обрезаются и автоматически не удаляются.
-Каталог `debug/` исключён из git. Для повторного использования ищите подходящие
-`cases/*.md`, сверяйте базу/версию/роль и читайте подтверждающие ответы внутри кейса.
-Точка входа из установленного helper suite — `references/from-ips-mcp/README.md`.
-
-## Запуск
-
-```bash
-ips-mcp
-```
-
-Сервер читает MCP-запросы (JSON-RPC 2.0) из stdin построчно и отвечает в stdout —
-стандартный stdio-транспорт MCP, подходит для любого MCP-клиента.
-
-Или напрямую из любого каталога (после `pip install -e .`):
-
-```bash
-python -m ips_mcp.server
-```
-
-## Запись (двухфазная)
-
-Write-инструменты отключены по умолчанию. При `IPS_ENABLE_WRITE=1` любой write проходит два шага:
+При `IPS_ENABLE_WRITE=true` любая запись проходит в два шага:
 
 ```text
-ips_prepare_update_attribute(object_id, attribute_id, value)
-    → preview текущего значения + одноразовый request_id (запись НЕ выполняется)
-
-ips_commit_update_attribute(request_id)
-    → повторная проверка старого значения → checkout → edit → attributes
-    → saveChanges → checkIn → verify-read
-
-ips_prepare_checkout_object(object_id) → ips_commit_checkout_object(request_id)
-    → отдельный checkout; используйте полученный workingCopyId без изменений
-ips_prepare_create_object(object_type_id|prototype_id, ...) → ips_commit_create_object(request_id)
-    → POST /objects → commitCreation; по prototype_id — CreateByPrototype → commitCreation(relatedObjectIds из ответа API)
-ips_prepare_finish_checkout(working_copy_id, action=checkin|cancel)
-    → ips_commit_finish_checkout(request_id)
+ips_prepare_* / ips_api_prepare  ──▶  preview изменений + одноразовый request_id (запись НЕ выполняется)
+ips_commit_*  / ips_api_commit   ──▶  однократное выполнение без автоповторов + проверка состояния
 ```
 
-- Коммит автоматически делает `cancelChanges`, если операция упала после checkout.
-- Write-запросы **не ретраятся** (в отличие от чтения).
-- Одноразовый `request_id` исключает повторную запись по одному подтверждению.
-- `ips_prepare_*` не вызывает side-эффектов в IPS; запись выполняется только соответствующим `ips_commit_*`.
-- Ошибка после начала create возвращается как `partial_unknown`: результат в IPS неизвестен, повторять commit нельзя.
-- Создание по прототипу сохраняет отрицательные `relatedObjectIds` из ответа `CreateByPrototype` и передаёт их в `commitCreation`; при неизвестном результате сверяйте рабочую копию и не повторяйте.
-- Создание связи через `ips_commit_create_relation` напрямую меняет состав; автоматических checkout/checkin родителя нет.
-- Для безопасного изменения состава сначала выполните checkout родителя, передайте его workingCopyId как `project_version_id` при создании связи, затем завершите checkout через finish tools.
-- Checkin делает saveChanges, затем checkIn. При partial/unknown исходе ничего не повторяйте вслепую; проверьте состояние через read tools.
-- Checkout/finish и relation требуют активного checkout, записанного в памяти этого процесса; arbitrary workingCopyId отклоняется, а активные leases теряются после рестарта.
+В специализированном наборе нет отдельных `delete`-инструментов; удалить объект можно только через явный `ips_api_prepare` → `ips_api_commit` с пометкой `risk: "destructive"`. Инструмент `ips_commit_update_attribute` проводит цепочку `checkOut → edit → attributes → saveChanges → checkIn` и сам вызывает `cancelChanges`, если шаг после `checkOut` упал. `ips_commit_create_object` создаёт объект по `object_type_id` или клонирует его по `prototype_id` (`CreateByPrototype` + `commitCreation` с `relatedObjectIds`). `ips_commit_create_relation` и `ips_commit_finish_checkout` принимают только активный `workingCopyId`, полученный через `ips_commit_checkout_object` в текущем процессе.
 
-> Комментарий к «Действиям над объектом» в IPS не передаётся: проверенный Swagger Web API
-> не содержит параметра комментария у этих endpoint'ов. Зачем сделано изменение — в аудит-логе MCP.
-
-## Мета-диспетчер Web API (v0.3.0)
-
-Пять компактных инструментов дают доступ практически ко всему IPS Web API (744 операции)
-через предсобранный каталог `src/ips_mcp/api_catalog.json` — без регистрации сотен отдельных MCP-инструментов:
-
-- `ips_api_search` — поиск по каталогу (текст, тег, HTTP-метод, класс доступа `read`/`write`/`blocked`) с пагинацией;
-- `ips_api_describe` — полная карточка операции (путь, параметры, схемы, `access`, `risk`/`block_reason`);
-- `ips_api_call` — выполнение только `read`-операций. Бинарный/файловый ответ сохраняется на диск через `save_to`;
-- `ips_api_prepare` / `ips_api_commit` — двухфазная запись (только при `IPS_ENABLE_WRITE=1`): preview без отправки и одноразовое подтверждение.
-
-Класс `access` задан правилом «default-write»: все `GET` — `read`, не-`GET` без явного
-read-allowlist — `write`. Endpoint'ы `Auth`/`Sso` и `multipart/form-data` загрузки всегда
-`blocked` (токены и локальные файлы через этот мост не передаются).
-
-Сохранение файлов (`save_to` — относительный путь внутри `IPS_DOWNLOAD_DIR`) защищено от
-path traversal (`..`, абсолютные пути, выход за каталог), ограничено `IPS_MAX_DOWNLOAD_MB`
-(стриминг, без переполнения памяти), не перезаписывает существующий файл без `overwrite=true`
-и пишет атомарно (`.tmp` → `replace`). Бинарные байты не попадают ни в MCP-ответ, ни в
-DEBUG-журнал — только метаданные (`saved_path`, `size_bytes`, `content_type`, `sha256`).
+> [!WARNING]
+> При исходе `unknown` или `partial_unknown` одноразовый `request_id` уже потрачен. Не повторяйте запись вслепую: сначала проверьте фактическое состояние объекта read-only инструментами.
 
 ## Кэш метаданных
 
-Имена типов объектов, атрибутов, связей и шагов жизненного цикла подставляются
-автоматически: при первом обращении к ID сервер делает запрос к IPS Web API
-(`/core/api/metadata/.../{id}`) и сохраняет имя в локальном SQLite-кэше
-(`metadata_cache.db`, ключ — `base_url`). В пределах TTL (`IPS_CACHE_TTL_HOURS`,
-по умолчанию 24 ч) повторных запросов нет; при промахе объект/атрибут отдаётся
-с числовым ID без `*Name`.
+Сервер лениво подгружает названия типов и шагов ЖЦ из `/core/api/metadata/...` и хранит их в `metadata_cache.db` по ключу `base_url`. Сбросить кэш можно внутри MCP через read-only инструмент `ips_clear_metadata_cache` (параметр `kind`: `all`, `object_types`, `attribute_types`, `relation_types`, `lifecycle_steps`) либо из терминала без запуска MCP-клиента:
 
-Сброс кэша:
+```bash
+ips-mcp clear-cache [--config <path>] [--all]
+```
 
-- инструмент `ips_clear_metadata_cache` (опционально `kind`: `all`, `object_types`,
-  `attribute_types`, `relation_types`, `lifecycle_steps`) — read-only, чистит только
-  записи текущего `base_url`;
-- CLI без запуска MCP-клиента: `ips-mcp clear-cache [--config <path>] [--all]`
-  (`--all` чистит всю таблицу независимо от `IPS_BASE_URL`).
+## Режим отладки (DEBUG)
 
-`IPS_CACHE_TTL_HOURS=0` отключает автообогащение и чтение/запись кэша полностью.
-Сервер работает и без кэша — просто без подстановки имён.
+Если задать `"IPS_DEBUG_MODE": true` в `config.json` или env, сервер создаёт рядом с конфигом каталог `debug/` (исключён из git):
 
-## Тесты
+```text
+debug/
+├── sessions/<UTC-время>-<session-id>.jsonl  # каждый вызов tools/call + HTTP-трасса
+└── cases/<case-id>.md                       # итоговые кейсы через ips_save_debug_case
+```
+
+В каждый ответ добавляются `DEBUG evidence_call_id` и `_meta.ips_debug`, при этом формат основного JSON не меняется. Тела аутентификации и HTTP-заголовки не пишутся, а секреты и токены маскируются. Инструмент `ips_save_debug_case` сохраняет локальный Markdown-кейс и проверяет реальные `evidence_call_ids` текущего процесса: итог `success` отклоняется, если завершающий вызов имеет статус `preview`, `error` или `unknown`.
+
+## Структура проекта
+
+```text
+src/ips_mcp/
+├── __init__.py       # версия пакета (__version__)
+├── server.py         # MCP stdio-сервер, конфиг, реестр инструментов, write-flow, CLI
+├── ips.py            # HTTP-клиент IPS: JWT, ретраи, нормализация, стриминг raw/binary
+├── api_dispatch.py   # мета-диспетчер Web API (search / describe / call / prepare / commit)
+├── api_catalog.json  # предсобранный каталог всех 744 операций Web API
+├── cache.py          # ленивый SQLite-кэш метаданных (MetadataCache)
+└── debug.py          # DEBUG-журнал, маскирование секретов, Markdown-кейсы
+scripts/
+└── build_api_catalog.py  # детерминированный генератор api_catalog.json из swagger.json
+docs/
+├── IPS-MCP-CONTRACT.md   # контракт tool → endpoint, DTO, правила нормализации
+├── DEBUG-MODE-TESTS.md   # матрица проверок DEBUG MODE
+└── SCRIPT-PAD-NOTES.md   # заметки по IPS Web API и Script Pad
+tests/                    # unit-, интеграционные и read-only live-тесты
+```
+
+## Разработка и тесты
 
 ```bash
 pip install -e ".[dev]"
 ruff check . && ruff format --check . && mypy src
-python -m pytest              # unit + интеграция, без live
-python -m pytest -m live      # read-only smoke против реального IPS
+python -m pytest              # unit + интеграционные тесты (на httpx.MockTransport)
+python -m pytest -m live      # read-only smoke-тесты против реального IPS
 ```
 
-Юнит-тесты покрывают вход и refresh по `401`, повтор сетевых ошибок и `429`,
-`cancelChanges` при падении write, пагинацию, разворачивание ссылок, одноразовость
-подтверждения и стандарт MCP-схем — на `httpx.MockTransport`, без реального сервера IPS.
-Live-тесты (`tests/test_live.py`) помечены `@pytest.mark.live`, исключены из дефолтного
-прогона и требуют `config.json`/env (`IPS_BASE_URL`, `IPS_LOGIN`, `IPS_PASSWORD`);
-они read-only: `ips_get_current_user`, `ips_get_server_version`, `ips_get_lifecycle`,
-и при заданном `IPS_LIVE_OBJECT_ID` — `ips_get_object` + `ips_get_object_attributes`.
-DEBUG-проверки покрывают флаг и env-приоритет, запуск stdio из другого каталога,
-полные результаты/ошибки/ретраи, маскирование секретов, валидацию доказательств,
-различение preview/unknown/partial и сохранение исхода операции при сбое записи журнала.
-Результаты проверки DEBUG и команды — [docs/DEBUG-MODE-TESTS.md](docs/DEBUG-MODE-TESTS.md).
+После обновления `swagger.json` пересоберите каталог (тест дрейфа `tests/test_api_catalog.py` проверяет совпадение):
 
-## Структура
-
-```
-src/ips_mcp/
-├── server.py      # MCP-сервер (stdio, JSON-RPC), реестр tools, write-flow, аудит
-├── cache.py       # ленивый SQLite-кэш имён метаданных (MetadataCache)
-├── debug.py       # DEBUG-журнал, маскирование секретов, Markdown-кейсы
-├── ips.py         # HTTP-клиент IPS: JWT, ретраи, маппинг, пагинация, write, стриминг
-├── api_dispatch.py   # мета-диспетчер Web API (search/describe/call/prepare/commit)
-└── api_catalog.json  # предсобранный каталог всех 744 операций Web API
-docs/
-└── IPS-MCP-CONTRACT.md # контракт tool → endpoint, DTO, правила нормализации
-tests/test_ips.py
-tests/test_cache.py
-tests/test_debug.py
-tests/test_live.py
+```bash
+python scripts/build_api_catalog.py
 ```
 
-## Безопасность
+## Безопасность и ограничения
 
-- Write по умолчанию отключён и доступен только при явном `IPS_ENABLE_WRITE=1`.
-- Токены IPS живут только в памяти и не попадают ни в ответы MCP, ни в аудит.
-- Пароль хранится только в `config.json` (в `.gitignore`) либо в переменной окружения; в ответах MCP и аудит-логе его нет.
-- Права на операции остаются в IPS Web API; мост не дублирует бизнес-логику и не расширяет права.
-
-## Ограничения
-
-- Кэш метаданных привязан к конкретной базе IPS через `base_url`; между базами записи не смешиваются.
-- `ftObjectLink` разворачивается до 10 ссылок на вызов и возвращает `caption`, а не полный набор атрибутов.
-- При ошибке между create и commit состояние возвращается как `partial_unknown`; delete-компенсация не выполняется.
+Токены IPS живут только в памяти процесса и не попадают в MCP-ответы, аудит и DEBUG-журнал. Сервер не обходит и не расширяет права IPS: все проверки ACL и ЖЦ выполняет сам IPS Web API. Ссылки `ftObjectLink` разворачиваются до 10 штук на вызов и возвращают `caption`, а не полную карточку объекта. Комментарий к «Действиям над объектом» в IPS Web API не передаётся (этого параметра нет в Swagger), поэтому контекст правки пишется в аудит-лог MCP.
