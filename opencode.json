@@ -1,16 +1,11 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "ips": {
+    "plm": {
       "type": "local",
       "command": ["python", "-m", "ips_mcp.server"],
       "environment": {
-        "PYTHONPATH": "src",
-        "IPS_BASE_URL": "http://your-ips-host:8080",
-        "IPS_ROLE_TECHNO_ID": "0",
-        "IPS_ROLE_PROG_ID": "0",
-        "IPS_CACHE_DB": "metadata_cache.db",
-        "IPS_AUDIT_LOG": ""
+        "PYTHONPATH": "src"
       }
     }
   }
