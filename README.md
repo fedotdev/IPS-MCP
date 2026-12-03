@@ -2,11 +2,11 @@
 
 # IPS-MCP
 
-[[https://img.shields.io/github/actions/workflow/status/fedotdev/IPS-MCP/ci.yml?style=flat-square&label=CI]](https://github.com/fedotdev/IPS-MCP/actions/workflows/ci.yml)
-[https://img.shields.io/badge/Python-%3E%3D3.10-3776ab?style=flat-square&logo=python&logoColor=white]
-[https://img.shields.io/badge/version-0.3.0-blue?style=flat-square]
-[https://img.shields.io/badge/dependencies-httpx%20only-brightgreen?style=flat-square]
-[https://img.shields.io/badge/MCP-stdio%20%2F%20JSON--RPC%202.0-orange?style=flat-square]
+[![CI](https://img.shields.io/github/actions/workflow/status/fedotdev/IPS-MCP/ci.yml?style=flat-square&label=CI)](https://github.com/fedotdev/IPS-MCP/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/Python-%3E%3D3.10-3776ab?style=flat-square&logo=python&logoColor=white)
+![Version](https://img.shields.io/badge/version-0.3.0-blue?style=flat-square)
+![Dependencies](https://img.shields.io/badge/dependencies-httpx%20only-brightgreen?style=flat-square)
+![MCP](https://img.shields.io/badge/MCP-stdio%20%2F%20JSON--RPC%202.0-orange?style=flat-square)
 
 **MCP-сервер, который подключает LLM-агентов к PLM/PDM-системе [Intermech IPS 9.x](https://www.intermech.ru/) через Web API, без клиентского IPS SDK и без MCP SDK.**
 
