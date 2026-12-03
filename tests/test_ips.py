@@ -1,3 +1,4 @@
+import io
 import os
 import sys
 
@@ -223,7 +224,7 @@ def test_write_flow_once():
             "method": "tools/call",
             "params": {
                 "name": "ips_prepare_update_attribute",
-                "arguments": {"object_id": 1349039, "attribute_id": 1066, "value": "006 НОВОЕ"},
+                "arguments": {"object_id": 1001, "attribute_id": 1066, "value": "006 НОВОЕ"},
             },
         }
     )
@@ -274,13 +275,13 @@ def test_write_failure_rolls_back_checkout():
     c._token = "t"
     c._http = handler_with(handler)
     try:
-        ips.write_attribute(c, 1349039, 1066, "bad")
+        ips.write_attribute(c, 1001, 1066, "bad")
     except ips.IpsError as e:
         assert e.status == 400
     else:
         raise AssertionError("ожидали ошибку записи")
     assert calls == [
-        "/core/api/objects/1349039/checkOut",
+        "/core/api/objects/1001/checkOut",
         "/core/api/objects/-111/edit",
         "/core/api/objects/-111/attributes",
         "/core/api/objects/cancelChanges",
@@ -1261,13 +1262,14 @@ def test_composition_tree_validates_bounds_and_rejects_bools():
 
 
 def test_initialize_reports_package_version():
+    from ips_mcp import __version__
     from ips_mcp.server import McpServer
 
     server = McpServer(ips.IpsClient("http://x", "u", "p"), {})
     result = server.handle(
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"supportedProtocolVersions": ["2025-06-18"]}}
     )
-    assert result["result"]["serverInfo"]["version"] == "0.2.0"
+    assert result["result"]["serverInfo"]["version"] == __version__
 
 
 def test_internal_request_bypasses_debug_hook():
@@ -1283,6 +1285,115 @@ def test_internal_request_bypasses_debug_hook():
     assert c.request("GET", "/x", _internal=True) == {"ok": 1}
     assert c.request("GET", "/x") == {"ok": 1}
     assert recorded == ["/x"]
+
+
+def test_init_rejects_non_numeric_role_id():
+    import tempfile
+    from unittest.mock import patch
+
+    from ips_mcp.server import init_config
+
+    keys = (
+        "IPS_LOGIN",
+        "IPS_PASSWORD",
+        "IPS_BASE_URL",
+        "IPS_ROLE_ID",
+        "IPS_CACHE_DB",
+        "IPS_CACHE_TTL_HOURS",
+        "IPS_AUDIT_LOG",
+        "IPS_ENABLE_WRITE",
+        "IPS_DEBUG_MODE",
+    )
+    old = {k: os.environ.get(k) for k in keys}
+    with tempfile.TemporaryDirectory() as d:
+        cfg = os.path.join(d, "config.json")
+        try:
+            for k in keys:
+                os.environ.pop(k, None)
+            os.environ["IPS_ROLE_ID"] = "abc"
+            with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                assert init_config(["--config", cfg]) == 2
+            assert "IPS_ROLE_ID" in stderr.getvalue()
+            assert "abc" in stderr.getvalue()
+            assert not os.path.exists(cfg)
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
+def test_audit_log_redacts_secrets_without_debug_mode(tmp_path):
+    from ips_mcp.server import McpServer
+
+    client = ips.IpsClient("http://x", "u", "secret-password")
+    client._token = "access-secret"
+    client._refresh = "refresh-secret"
+    client._http = handler_with(lambda request: httpx.Response(200, json={"ok": 1}))
+    audit_path = tmp_path / "audit.jsonl"
+    server = McpServer(client, {}, audit_path=str(audit_path), debug_dir=None)
+    server.handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "ips_get_current_user",
+                "arguments": {
+                    "note": "cred: secret-password access-secret refresh-secret",
+                    "Authorization": "Bearer auth-secret",
+                    "password": "input-password",
+                },
+            },
+        }
+    )
+    text = audit_path.read_text(encoding="utf-8")
+    for secret in ("secret-password", "access-secret", "refresh-secret", "input-password", "auth-secret"):
+        assert secret not in text, secret
+
+
+def test_non_json_200_raises_ips_error():
+    c = ips.IpsClient("http://x", "u", "p")
+    c._token = "t"
+    c._http = handler_with(lambda request: httpx.Response(200, text="<html>not json</html>"))
+    try:
+        c.request("GET", "/core/api/objects/1")
+    except ips.IpsError as e:
+        assert e.status == 502
+        assert "JSON" in e.detail
+    else:
+        raise AssertionError("ожидали IpsError(502)")
+
+
+def test_composition_tree_skips_recursion_when_object_id_missing():
+    from ips_mcp.server import McpServer
+
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        if request.url.path == "/core/api/objects/1/composition":
+            return httpx.Response(200, json=[{"object": {}, "relation": {}}])
+        raise AssertionError(f"неожиданный запрос: {request.url.path}")
+
+    c = ips.IpsClient("http://x", "u", "p")
+    c._token = "t"
+    c._http = handler_with(handler)
+    server = McpServer(c, {})
+    out = server._by_name["ips_get_composition_tree"]["call"]({"project_version_id": 1})
+    assert out["count"] == 1
+    assert calls == ["/core/api/objects/1/composition"]
+
+
+def test_relative_audit_log_env_resolves_from_config_dir(tmp_path):
+    from ips_mcp.server import _resolve_rel_path
+
+    config_dir = str(tmp_path)
+    assert _resolve_rel_path(config_dir, "audit.jsonl") == os.path.normpath(os.path.join(config_dir, "audit.jsonl"))
+    assert _resolve_rel_path(config_dir, "") == ""
+    abs_path = os.path.join(config_dir, "abs.jsonl")
+    assert _resolve_rel_path(config_dir, abs_path) == abs_path
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 # Дизайн обновления IPS-MCP (v0.2.0)
 
 **Дата:** 2026-12-02  
-**Репозиторий:** `D:\IPS\IPS-MCP`  
+**Репозиторий:** `IPS-MCP`  
 **Выбранный подход:** Подход A — точечное обновление без пересборки пакетов + ленивый локальный SQLite-кэш метаданных.
 
 ---
@@ -11,7 +11,7 @@
 `IPS-MCP` устанавливается на клиентских машинах через `ips-suite-mcp` (OpenCode, Claude Desktop, Cursor, VS Code) и используется как единственный шлюз к IPS Web API, в том числе из Code Mode рецептов Suite v6.
 
 Текущая версия `0.1.0` имеет четыре практических ограничения:
-1. В репозитории остались внутренние IP, ID ролей, захардкоженный delete allowlist и локальный путь пользователя (`C:\Users\fedor\...`), что мешает безопасно публиковать проект.
+1. В репозитории остались внутренние IP, ID ролей, захардкоженный delete allowlist и локальный путь пользователя (`<user-home>/...`), что мешает безопасно публиковать проект.
 2. Имена типов/атрибутов/связей зависят от ручной выгрузки `gloss.db` из Excel; установщик `ips-suite-mcp` её не создаёт, поэтому у клиентов подстановка имён не работает.
 3. HTTP-клиент не обрабатывает `429 Too Many Requests`, использует один общий таймаут и в `_authenticate()` может пробрасывать сырые исключения `httpx`.
 4. Описания/схемы инструментов и документация (`README.md`, `docs/IPS-MCP-CONTRACT.md`) частично разошлись с кодом, а CI/линтеров и live smoke-тестов нет.
@@ -66,7 +66,7 @@
 ### Этап 1. Гигиена, безопасность и Quality Gate
 
 1. **Очистка внутренних данных:**
-   - Убрать `192.168.80.70:8080`, `782041`, `775358`, `1406301`, `25fe60ea-a218-4278-90f0-542128d7ef03` и `C:\Users\fedor\...` из `README.md`, `config.example.json`, `opencode.json`, `src/ips_mcp/server.py`, `docs/IPS-MCP-CONTRACT.md`, `docs/SCRIPT-PAD-NOTES.md`, `tests/test_ips.py`.
+   - Убрать `<internal-ip>:8080`, `<role-id>`, `<role-id>`, `<object-id>`, `<object-guid>` и `<user-home>/...` из `README.md`, `config.example.json`, `opencode.json`, `src/ips_mcp/server.py`, `docs/IPS-MCP-CONTRACT.md`, `docs/SCRIPT-PAD-NOTES.md`, `tests/test_ips.py`.
    - В `opencode.json` оставить заглушки (`http://your-ips-host:8080`, `"0"`) и относительный или пустой `IPS_AUDIT_LOG` (без локального пути пользователя).
    - В `server.py`: `DEFAULTS["IPS_BASE_URL"] = ""`. В `init_config` запрашивать `IPS_BASE_URL` (если не задан в env) и проверять схему `http://` или `https://`; в `run()` завершаться с понятным сообщением, если `IPS_BASE_URL` пуст. Совместимость с `ips-suite-mcp` сохраняется: `add mcp` запускает `ips-mcp init --config <path>` интерактивно (`stdio: 'inherit'`), а `doctor --smoke` запускает `ips_mcp.server` уже поверх созданного `config.json`.
 2. **Удаление delete-инструментов и мёртвого кода:**

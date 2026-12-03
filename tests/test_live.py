@@ -13,7 +13,7 @@ sys.path.insert(0, "src")
 
 from ips_mcp import ips
 from ips_mcp.cache import MetadataCache
-from ips_mcp.server import McpServer, default_config_path, load_config
+from ips_mcp.server import McpServer, _resolve_cache_db, default_config_path, load_config
 
 pytestmark = pytest.mark.live
 
@@ -24,7 +24,8 @@ def _env(name, default=""):
 
 @pytest.fixture(scope="session")
 def server():
-    load_config(default_config_path())
+    config_path = default_config_path()
+    load_config(config_path)
     base_url = _env("IPS_BASE_URL").strip()
     login = _env("IPS_LOGIN")
     password = _env("IPS_PASSWORD")
@@ -33,7 +34,7 @@ def server():
     role_techno = int(_env("IPS_ROLE_TECHNO_ID") or _env("IPS_ROLE_ID", "0"))
     role_prog = int(_env("IPS_ROLE_PROG_ID") or role_techno)
     client = ips.IpsClient(base_url, login, password, role_id=role_techno)
-    cache = MetadataCache(client, db_path=_env("IPS_CACHE_DB") or ":memory:")
+    cache = MetadataCache(client, db_path=_resolve_cache_db(config_path))
     return McpServer(client, cache, roles={"techno": role_techno, "prog": role_prog})
 
 

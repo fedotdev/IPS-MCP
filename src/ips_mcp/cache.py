@@ -163,8 +163,7 @@ def clear_cache_db(db_path: str, base_url: str | None = None, kind: str = "all",
                 cur = conn.execute("DELETE FROM metadata_cache")
             else:
                 cur = conn.execute("DELETE FROM metadata_cache WHERE kind=?", (kind,))
-        else:
-            assert base_url is not None  # guard выше: base_url обязателен без all_base_urls
+        elif base_url:
             normalized = base_url.rstrip("/")
             if kind == "all":
                 cur = conn.execute("DELETE FROM metadata_cache WHERE base_url=?", (normalized,))

@@ -38,7 +38,7 @@
 - Синтаксис трёх модулей и нового теста проверен через `ast.parse(..., feature_version=(3, 10))` — PASS.
 - `git -c core.safecrlf=false diff --check` — PASS.
 - `config.json` и `config.example.json` валидны, `IPS_DEBUG_MODE` по умолчанию `false`.
-- Установленный `ips_mcp.server` разрешается в `D:\IPS\IPS-MCP\src\ips_mcp\server.py`.
+- Установленный `ips_mcp.server` разрешается в `<repo-root>/src/ips_mcp/server.py`.
 
 Live IPS не использовался: HTTP проверен через `httpx.MockTransport`, stdio — отдельными
 процессами без запросов к IPS. Поведение помощника при формулировке выводов не является

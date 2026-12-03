@@ -155,7 +155,10 @@ class IpsClient:
                 continue
             if resp.status_code >= 400:
                 raise IpsError(resp.status_code, resp.text[:500], path)
-            return resp.json()
+            try:
+                return resp.json()
+            except ValueError:
+                raise IpsError(502, "некорректный JSON от IPS", path) from None
         raise IpsError(0, "запрос не удался после повторов", path)
 
     def mutation(self, method, path, **kw):
@@ -188,12 +191,19 @@ class IpsClient:
                     "accessLevelID": self._access_level_id,
                 },
             )
+        except httpx.TimeoutException as e:
+            raise IpsError(0, f"таймаут запроса к IPS ({type(e).__name__})", path) from None
         except httpx.HTTPError as e:
             raise IpsError(0, f"сетевая ошибка: {type(e).__name__}", path) from None
         if resp.status_code >= 400:
             raise IpsError(resp.status_code, resp.text[:300], path)
         self._capture_version(resp)
-        d = resp.json()
+        try:
+            d = resp.json()
+        except ValueError:
+            raise IpsError(502, "некорректный JSON от IPS", path) from None
+        if not isinstance(d, dict) or "accessToken" not in d or "refreshToken" not in d:
+            raise IpsError(502, "IPS не вернул accessToken/refreshToken", path)
         self._token = d["accessToken"]
         self._refresh = d["refreshToken"]
 
@@ -207,11 +217,18 @@ class IpsClient:
                     "refreshToken": self._refresh,
                 },
             )
+        except httpx.TimeoutException as e:
+            raise IpsError(0, f"таймаут запроса к IPS ({type(e).__name__})", path) from None
         except httpx.HTTPError as e:
             raise IpsError(0, f"сетевая ошибка: {type(e).__name__}", path) from None
         if resp.status_code >= 400:
             raise IpsError(resp.status_code, resp.text[:300], path)
-        d = resp.json()
+        try:
+            d = resp.json()
+        except ValueError:
+            raise IpsError(502, "некорректный JSON от IPS", path) from None
+        if not isinstance(d, dict) or "accessToken" not in d or "refreshToken" not in d:
+            raise IpsError(502, "IPS не вернул accessToken/refreshToken", path)
         self._token = d["accessToken"]
         self._refresh = d["refreshToken"]
         log.info("token refreshed")
@@ -227,40 +244,40 @@ def _lookup_name(cache, kind, item_id):
     return table.get(item_id) if isinstance(table, dict) else None
 
 
-def decorate_object(d, gloss):
+def decorate_object(d, cache):
     d = dict(d)
-    name = _lookup_name(gloss, "object_types", d.get("objectType"))
+    name = _lookup_name(cache, "object_types", d.get("objectType"))
     if name:
         d["objectTypeName"] = name
-    step = _lookup_name(gloss, "lifecycle_steps", d.get("lcStep"))
+    step = _lookup_name(cache, "lifecycle_steps", d.get("lcStep"))
     if step:
         d["lcStepName"] = step
     return d
 
 
-def decorate_relation(d, gloss):
+def decorate_relation(d, cache):
     d = dict(d)
-    name = _lookup_name(gloss, "relation_types", d.get("relationType"))
+    name = _lookup_name(cache, "relation_types", d.get("relationType"))
     if name:
         d["relationTypeName"] = name
     return d
 
 
-def decorate_attrs(items, gloss):
+def decorate_attrs(items, cache):
     out = []
     for it in items:
         it = dict(it)
         if not it.get("attributeName"):
-            it["attributeName"] = _lookup_name(gloss, "attribute_types", it.get("attributeId"))
+            it["attributeName"] = _lookup_name(cache, "attribute_types", it.get("attributeId"))
         out.append(it)
     return out
 
 
-def decorate_composition(items, gloss):
+def decorate_composition(items, cache):
     return [
         {
-            "object": decorate_object(p.get("object", {}), gloss),
-            "relation": decorate_relation(p.get("relation", {}), gloss),
+            "object": decorate_object(p.get("object", {}), cache),
+            "relation": decorate_relation(p.get("relation", {}), cache),
         }
         for p in items
     ]
@@ -280,7 +297,7 @@ def paged(items, page=1, page_size=50):
     }
 
 
-def resolve_object_links(client, gloss, attrs, cap=10):
+def resolve_object_links(client, cache, attrs, cap=10):
     """Разворачивает ftObjectLink-атрибуты: числовой ID -> {id, objectType, caption}.
 
     Ограничение |cap| запросов к IPS за один вызов инструмента,
@@ -304,7 +321,7 @@ def resolve_object_links(client, gloss, attrs, cap=10):
                     {
                         "id": v,
                         "objectType": obj.get("objectType"),
-                        "objectTypeName": _lookup_name(gloss, "object_types", obj.get("objectType")),
+                        "objectTypeName": _lookup_name(cache, "object_types", obj.get("objectType")),
                         "caption": obj.get("caption"),
                     }
                 )

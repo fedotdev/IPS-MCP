@@ -30,8 +30,7 @@
 
 ### Changed
 
-- `serverInfo.version` в `initialize` теперь из `importlib.metadata.version("ips-mcp")`
-  (fallback `0.2.0`), а не захардкожено.
+- `serverInfo.version` в `initialize` и версия пакета в `pyproject.toml` используют единый источник `ips_mcp.__version__`.
 - `ips_get_composition_tree` валидирует `max_depth` (1..20, default 3) и `max_nodes`
   (1..5000, default 500), отклоняя булевы и значения вне границ (`IpsError 400`).
 - `object_id` и `project_version_id` остаются без `minimum: 0` — рабочие копии IPS

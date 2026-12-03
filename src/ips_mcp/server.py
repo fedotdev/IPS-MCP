@@ -4,7 +4,6 @@
 протокол MCP для фиксированного набора read-only tools закрывается stdlib.
 """
 
-import importlib.metadata
 import json
 import os
 import sys
@@ -13,9 +12,9 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from . import ips
+from . import __version__, ips
 from .cache import CACHE_KINDS, MetadataCache, clear_cache_db
-from .debug import DebugLog
+from .debug import DebugLog, redact
 
 KNOWN_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
@@ -38,11 +37,8 @@ PATH_FIELDS = ("IPS_CACHE_DB", "IPS_AUDIT_LOG")
 
 
 def _package_version():
-    """Версия установленного пакета; при недоступности метаданных — 0.2.0."""
-    try:
-        return importlib.metadata.version("ips-mcp")
-    except importlib.metadata.PackageNotFoundError:
-        return "0.2.0"
+    """Версия пакета — единый источник истины ips_mcp.__version__."""
+    return __version__
 
 
 def _valid_base_url(url):
@@ -64,6 +60,17 @@ def _parse_cache_ttl(raw):
         sys.stderr.write(f"IPS-MCP: предупреждение: IPS_CACHE_TTL_HOURS={raw!r} < 0; использую 24\n")
         return 24.0
     return ttl
+
+
+def _parse_int_env(name, default):
+    """Целочисленное значение env-переменной name; нечисло -> ValueError."""
+    raw = os.environ.get(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name}={raw!r} не является целым числом") from None
 
 
 def _audit_line(path, rec):
@@ -99,10 +106,10 @@ class WriteStore:
         self._active_checkouts.pop(working_copy_id, None)
 
 
-def build_tools(client, gloss):
+def build_tools(client, cache):
     def make(spec):
         def handler(args):
-            return spec["call"](client, gloss, args)
+            return spec["call"](client, cache, args)
 
         return {
             "name": spec["name"],
@@ -416,7 +423,7 @@ def build_tools(client, gloss):
     return [make(t) for t in tools]
 
 
-def _composition_tree(client, gloss, args):
+def _composition_tree(client, cache, args):
     root = args["project_version_id"]
     max_depth = args.get("max_depth", 3)
     max_nodes = args.get("max_nodes", 500)
@@ -441,14 +448,16 @@ def _composition_tree(client, gloss, args):
         for pair in pairs:
             if len(out) >= max_nodes:
                 return
-            obj = ips.decorate_object(pair.get("object", {}), gloss)
-            rel = ips.decorate_relation(pair.get("relation", {}), gloss)
+            obj = ips.decorate_object(pair.get("object", {}), cache)
+            rel = ips.decorate_relation(pair.get("relation", {}), cache)
             key = obj.get("objectID")
-            if key in seen:
+            if key is not None and key in seen:
                 continue
-            seen.add(key)
+            if key is not None:
+                seen.add(key)
             out.append({"object": obj, "relation": rel, "depth": depth})
-            walk(key, depth + 1)
+            if key is not None:
+                walk(key, depth + 1)
 
     out = []
     seen = set()
@@ -456,12 +465,10 @@ def _composition_tree(client, gloss, args):
     return {"root": root, "max_depth": max_depth, "max_nodes": max_nodes, "count": len(out), "items": out}
 
 
-def build_write_tools(client, gloss, store):
+def build_write_tools(client, cache, store):
     """Двухфазные write-операции: preview → одноразовое подтверждение → commit.
 
     Не регистрируются без IPS_ENABLE_WRITE=1.
-    # ponytail: при сбое после checkout рабочая копия не освобождается;
-    # добавить release/checkin после фиксации надёжного отката в IPS Web API
     """
 
     def prepare(a):
@@ -1397,8 +1404,9 @@ def build_write_tools(client, gloss, store):
 
 
 class McpServer:
-    def __init__(self, client, gloss, audit_path=None, enable_write=False, roles=None, debug_dir=None):
-        self._tools = build_tools(client, gloss)
+    def __init__(self, client, cache, audit_path=None, enable_write=False, roles=None, debug_dir=None):
+        self._client = client
+        self._tools = build_tools(client, cache)
         self._by_name = {t["name"]: t for t in self._tools}
         self._audit_path = audit_path
         self._debug = DebugLog(debug_dir, client) if debug_dir is not None else None
@@ -1431,12 +1439,15 @@ class McpServer:
             self._by_name = {t["name"]: t for t in self._tools}
         if enable_write:
             store = WriteStore()
-            self._tools += build_write_tools(client, gloss, store)
+            self._tools += build_write_tools(client, cache, store)
             self._by_name = {t["name"]: t for t in self._tools}
         if self._debug:
             client.debug_hook = self._debug.record_http
             self._tools.append(self._debug.tool())
             self._by_name = {t["name"]: t for t in self._tools}
+
+    def _credentials(self):
+        return [getattr(self._client, key, None) for key in ("_password", "_token", "_refresh")]
 
     def _result(self, msg_id, result):
         return {"jsonrpc": "2.0", "id": msg_id, "result": result}
@@ -1523,7 +1534,10 @@ class McpServer:
             }
             if self._audit_path:
                 try:
-                    _audit_line(self._audit_path, self._debug.redact(record) if self._debug else record)
+                    _audit_line(
+                        self._audit_path,
+                        self._debug.redact(record) if self._debug else redact(record, self._credentials()),
+                    )
                 except Exception as e:
                     sys.stderr.write(f"IPS-MCP: аудит не записан ({type(e).__name__}).\n")
             if self._debug:
@@ -1594,6 +1608,14 @@ def load_config(path):
         os.environ[key] = value
 
 
+def _resolve_rel_path(config_dir, raw):
+    """Относительный путь (из env) -> от config_dir; абсолютный/пустой -> как есть."""
+    raw = raw or ""
+    if raw == "" or os.path.isabs(raw):
+        return raw
+    return os.path.normpath(os.path.join(config_dir, raw))
+
+
 def _resolve_cache_db(config_path: str) -> str:
     """Единое разрешение пути кэша: default/относительный/пустой/абсолютный.
 
@@ -1607,9 +1629,7 @@ def _resolve_cache_db(config_path: str) -> str:
     raw = os.environ["IPS_CACHE_DB"]
     if raw == "":
         return ":memory:"
-    if not os.path.isabs(raw):
-        return os.path.normpath(os.path.join(config_dir, raw))
-    return raw
+    return _resolve_rel_path(config_dir, raw)
 
 
 def run():
@@ -1630,13 +1650,17 @@ def run():
         sys.exit(2)
     login = os.environ.get("IPS_LOGIN")
     password = os.environ.get("IPS_PASSWORD")
-    role_techno = int(os.environ.get("IPS_ROLE_TECHNO_ID") or os.environ.get("IPS_ROLE_ID", DEFAULTS["IPS_ROLE_ID"]))
-    role_prog = int(os.environ.get("IPS_ROLE_PROG_ID") or role_techno)
-    role_id = int(os.environ.get("IPS_ROLE_ID") or role_techno)
+    try:
+        role_techno = _parse_int_env("IPS_ROLE_TECHNO_ID", _parse_int_env("IPS_ROLE_ID", DEFAULTS["IPS_ROLE_ID"]))
+        role_prog = _parse_int_env("IPS_ROLE_PROG_ID", role_techno)
+        role_id = _parse_int_env("IPS_ROLE_ID", role_techno)
+    except ValueError as error:
+        sys.stderr.write(f"IPS-MCP: {error}\n")
+        sys.exit(2)
     config_dir = os.path.dirname(os.path.abspath(config_path))
     cache_db = _resolve_cache_db(config_path)
     cache_ttl = _parse_cache_ttl(os.environ.get("IPS_CACHE_TTL_HOURS"))
-    audit_path = os.environ.get("IPS_AUDIT_LOG")
+    audit_path = _resolve_rel_path(config_dir, os.environ.get("IPS_AUDIT_LOG"))
     enable_write = os.environ.get("IPS_ENABLE_WRITE", "").strip().lower() in {"1", "true", "yes", "on"}
     debug_mode = os.environ.get("IPS_DEBUG_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
     debug_dir = os.path.join(config_dir, "debug") if debug_mode else None
@@ -1653,12 +1677,15 @@ def run():
 
     client = ips.IpsClient(base, login, password, role_id=role_id)
     cache = MetadataCache(client, db_path=cache_db, ttl_hours=cache_ttl)
+    roles = None
+    if os.environ.get("IPS_ROLE_TECHNO_ID") or os.environ.get("IPS_ROLE_PROG_ID"):
+        roles = {"techno": role_techno, "prog": role_prog}
     server = McpServer(
         client,
         cache,
         audit_path=audit_path,
         enable_write=enable_write,
-        roles={"techno": role_techno, "prog": role_prog},
+        roles=roles,
         debug_dir=debug_dir,
     )
 
@@ -1671,18 +1698,22 @@ def run():
     if debug_mode:
         sys.stderr.write(f"IPS-MCP: DEBUG MODE включён, журнал и кейсы: {debug_dir}\n")
 
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        resp = server.handle(msg)
-        if resp is not None:
-            sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
-            sys.stdout.flush()
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            resp = server.handle(msg)
+            if resp is not None:
+                sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                sys.stdout.flush()
+    finally:
+        cache.close()
+        client._http.close()
 
 
 def _ask(prompt, secret=False):
@@ -1722,13 +1753,19 @@ def init_config(argv=None):
         )
         return 1
 
+    try:
+        role_id = _parse_int_env("IPS_ROLE_ID", DEFAULTS["IPS_ROLE_ID"])
+    except ValueError as error:
+        sys.stderr.write(f"IPS-MCP: {error}\n")
+        return 2
+
     cfg = {
         "IPS_LOGIN": os.environ.get("IPS_LOGIN", ""),
         "IPS_PASSWORD": os.environ.get("IPS_PASSWORD", ""),
         "IPS_BASE_URL": os.environ.get("IPS_BASE_URL", DEFAULTS["IPS_BASE_URL"]),
-        "IPS_ROLE_ID": int(os.environ.get("IPS_ROLE_ID", DEFAULTS["IPS_ROLE_ID"])),
+        "IPS_ROLE_ID": role_id,
         "IPS_CACHE_DB": os.environ.get("IPS_CACHE_DB", DEFAULTS["IPS_CACHE_DB"]),
-        "IPS_CACHE_TTL_HOURS": os.environ.get("IPS_CACHE_TTL_HOURS", DEFAULTS["IPS_CACHE_TTL_HOURS"]),
+        "IPS_CACHE_TTL_HOURS": _parse_cache_ttl(os.environ.get("IPS_CACHE_TTL_HOURS")),
         "IPS_AUDIT_LOG": os.environ.get("IPS_AUDIT_LOG", DEFAULTS["IPS_AUDIT_LOG"]),
         "IPS_ENABLE_WRITE": os.environ.get("IPS_ENABLE_WRITE", "").lower() in {"1", "true", "yes", "on"},
         "IPS_DEBUG_MODE": os.environ.get("IPS_DEBUG_MODE", "").strip().lower() in {"1", "true", "yes", "on"},
@@ -1763,12 +1800,6 @@ def init_config(argv=None):
         )
         return 2
     cfg["IPS_BASE_URL"] = base_url
-
-    try:
-        int(cfg["IPS_ROLE_ID"])
-    except (TypeError, ValueError):
-        sys.stderr.write(f"IPS-MCP: IPS_ROLE_ID должен быть числом, получено {cfg['IPS_ROLE_ID']!r}\n")
-        return 2
 
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(cfg, fh, ensure_ascii=False, indent=2)
