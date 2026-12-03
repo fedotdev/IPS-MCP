@@ -379,6 +379,57 @@ def test_api_prepare_and_commit_two_phase_once_no_retry(tmp_path):
     assert len(client.mutation_calls) == calls_before + 1
 
 
+def test_api_commit_oserror_returns_unknown_not_crash(tmp_path):
+    client = _FakeClient()
+    store = WriteStore()
+    tools = _tools(client, store=store, download_dir=str(tmp_path))
+
+    rid = tools["ips_api_prepare"]["call"]({"operation_id": "Bridge_AddOrUpdateSettingsXml"})["request_id"]
+
+    def disk_error(method, path, kw):
+        raise OSError("disk full")
+
+    client.mut_handler = disk_error
+    unknown = tools["ips_api_commit"]["call"]({"request_id": rid})
+    assert unknown["status"] == "unknown"
+    assert unknown["operation"] == "api_write"
+    assert "OSError" in unknown["detail"]
+    assert "сверьте" in unknown["guidance"]
+
+
+def test_api_call_malformed_json_gets_invalid_json_note():
+    client = _FakeClient()
+    tools = _tools(client)
+
+    # невалидный JSON на не-бинарном endpoint -> note про невалидный JSON, а не бинарный
+    client.raw_handler = lambda m, p, kw: _raw(200, body=b"{not json", content_type="application/json")
+    result = tools["ips_api_call"]["call"]({"operation_id": "Objects_GetObject", "path_params": {"objectId": 1}})
+    assert result["note"] == "Ответ заявлен как JSON, но содержит невалидный JSON."
+    assert result["status_code"] == 200
+    assert result["content_type"] == "application/json"
+    assert result["size_bytes"] == len(b"{not json")
+    assert BINARY_NOTE not in result.get("note", "")
+
+    # невалидный UTF-8 на не-бинарном endpoint -> note про UTF-8
+    client.raw_handler = lambda m, p, kw: _raw(200, body=b"\xff\xfe", content_type="application/json")
+    result = tools["ips_api_call"]["call"]({"operation_id": "Objects_GetObject", "path_params": {"objectId": 1}})
+    assert result["note"] == "Ответ заявлен как JSON, но содержит невалидный UTF-8."
+
+
+def test_api_call_binary_json_content_type_falls_through_to_binary_note():
+    client = _FakeClient()
+    client.raw_handler = lambda m, p, kw: _raw(
+        200, body=b"\x89PNG\x00\x01", content_type="application/json", filename_hint="x.bin"
+    )
+    tools = _tools(client)
+    result = tools["ips_api_call"]["call"](
+        {"operation_id": "Files_GetObjectFileByBlobId", "path_params": {"objectId": 1, "blobId": 2}}
+    )
+    assert result["note"] == BINARY_NOTE
+    assert result["filename_hint"] == "x.bin"
+    assert result["size_bytes"] == 6
+
+
 def test_api_dispatch_schemas_follow_v02_standard():
     client = _FakeClient()
     store = WriteStore()

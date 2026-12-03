@@ -111,7 +111,25 @@ def _format_response(operation_id: str, resp: Any, max_response_chars: int, bina
         if is_json_ct or not binary_response:
             try:
                 parsed = json.loads(body.decode("utf-8"))
-            except (ValueError, UnicodeDecodeError):
+            except UnicodeDecodeError:
+                if is_json_ct and not binary_response:
+                    return {
+                        "operation_id": operation_id,
+                        "status_code": code,
+                        "content_type": content_type,
+                        "size_bytes": len(body),
+                        "note": "Ответ заявлен как JSON, но содержит невалидный UTF-8.",
+                    }
+                parsed = None
+            except ValueError:
+                if is_json_ct and not binary_response:
+                    return {
+                        "operation_id": operation_id,
+                        "status_code": code,
+                        "content_type": content_type,
+                        "size_bytes": len(body),
+                        "note": "Ответ заявлен как JSON, но содержит невалидный JSON.",
+                    }
                 parsed = None
             if parsed is not None:
                 size = len(body)
@@ -312,13 +330,13 @@ def _commit(
             save_path=save_path,
             max_bytes=max_download_bytes,
         )
-    except IpsError as exc:
-        if exc.status == 0 or exc.status >= 500:
+    except (IpsError, OSError) as exc:
+        if isinstance(exc, OSError) or exc.status == 0 or exc.status >= 500:
             return {
                 "operation": "api_write",
                 "operation_id": record["operation_id"],
                 "status": "unknown",
-                "detail": exc.detail,
+                "detail": f"{type(exc).__name__}: {exc}" if isinstance(exc, OSError) else str(exc),
                 "guidance": _UNKNOWN_GUIDANCE,
             }
         raise
