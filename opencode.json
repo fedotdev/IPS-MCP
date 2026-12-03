@@ -1,7 +1,7 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "plm": {
+    "intermech-plm": {
       "type": "local",
       "command": ["python", "-m", "ips_mcp.server"],
       "environment": {
