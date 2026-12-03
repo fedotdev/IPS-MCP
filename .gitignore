@@ -17,3 +17,6 @@ session-*
 
 # Локальные DEBUG-журналы и кейсы с данными IPS
 debug/
+
+# Каталог сохранения бинарных ответов (IPS_DOWNLOAD_DIR)
+downloads/

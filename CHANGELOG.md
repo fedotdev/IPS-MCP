@@ -5,6 +5,34 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 проект придерживается [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.3.0] — 2026-12-03
+
+### Added
+
+- Мета-диспетчер Web API: `ips_api_search`, `ips_api_describe`, `ips_api_call`
+  (read, регистрируются всегда) и `ips_api_prepare` / `ips_api_commit`
+  (write, только при `IPS_ENABLE_WRITE=true`) поверх предсобранного каталога
+  `src/ips_mcp/api_catalog.json` — все 744 операции IPS Web API.
+- Безопасное скачивание бинарных/файловых ответов через `save_to` в
+  `IPS_DOWNLOAD_DIR` (по умолчанию `downloads`, относительный путь — от каталога
+  `config.json`) с защитой от path traversal, стримингом с лимитом
+  `IPS_MAX_DOWNLOAD_MB` (по умолчанию `50`, диапазон `1..500`), отказом от
+  перезаписи без `overwrite=true` и атомарной записью (`.tmp` → `replace`).
+- Стриминг-методы `IpsClient.request_raw` / `mutation_raw` для сырых/бинарных
+  ответов с повторными попытками только на read и без повторов на mutation.
+- Классификация операций каталога `access`: `read` / `write` / `blocked`;
+  endpoint'ы `Auth`/`Sso` и `multipart/form-data` загрузки всегда `blocked`.
+
+### Changed
+
+- `server.py` регистрирует read-инструменты диспетчера безусловно, write — только
+  при `IPS_ENABLE_WRITE`; `McpServer.handle` учитывает `ips_api_commit` наряду с
+  `ips_commit_*` при фиксации статуса.
+- `debug.py` помечает `ips_api_prepare` как `preview` наряду с `ips_prepare_*`;
+  бинарные ответы в DEBUG-журнал не дампятся (только `saved_path`, `size_bytes`,
+  `content_type`, `sha256`).
+- `pyproject.toml` включает `api_catalog.json` в `[tool.setuptools.package-data]`.
+
 ## [0.2.0] — 2026-12-02
 
 ### Added

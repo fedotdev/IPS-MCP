@@ -18,6 +18,9 @@ ips-mcp = "ips_mcp.server:main"
 [tool.setuptools]
 package-dir = {"" = "src"}
 
+[tool.setuptools.package-data]
+ips_mcp = ["api_catalog.json"]
+
 [tool.setuptools.dynamic]
 version = {attr = "ips_mcp.__version__"}
 

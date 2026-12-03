@@ -425,6 +425,46 @@ def test_stdio_flag_controls_debug_files_tools_and_instructions_from_other_cwd()
             assert ("_meta" in replies[2]) is enabled
 
 
+def test_debug_marks_api_prepare_as_preview_and_commit_unknown():
+    with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as tmp:
+        server, client = make_server(tmp, lambda request: httpx.Response(500), enable_write=True)
+        preview = call(
+            server,
+            "ips_api_prepare",
+            {"operation_id": "Objects_SetModifyContentDate", "path_params": {"objectId": 1}},
+        )
+        assert events(tmp)[0]["status"] == "preview"
+        result = call(server, "ips_api_commit", {"request_id": body(preview)["request_id"]})
+        assert body(result)["status"] == "unknown"
+        record = events(tmp)[-1]
+        assert record["status"] == "unknown"
+        client._http.close()
+
+
+def test_debug_does_not_dump_binary_bytes_on_save():
+    payload = b"\x00\x01\x02binary\xff\xfe" + b"B" * 2048
+
+    def handler(request):
+        return httpx.Response(200, content=payload, headers={"content-type": "application/octet-stream"})
+
+    with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as tmp:
+        download_dir = Path(tmp) / "downloads"
+        server, client = make_server(tmp, handler, download_dir=str(download_dir))
+        result = call(server, "ips_api_call", {"operation_id": "Bridge_DownloadTempFile", "save_to": "out.bin"})
+        saved = body(result)
+        assert saved["status_code"] == 200
+        assert saved["size_bytes"] == len(payload)
+        assert saved["sha256"]
+        assert Path(saved["saved_path"]).read_bytes() == payload
+        record = events(tmp)[-1]
+        assert record["status"] == "ok"
+        assert record["output"]["saved_path"] == saved["saved_path"]
+        assert record["output"]["size_bytes"] == len(payload)
+        journal = next(Path(tmp).glob("sessions/*.jsonl"))
+        assert payload not in journal.read_bytes()
+        client._http.close()
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for test in tests:

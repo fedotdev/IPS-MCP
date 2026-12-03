@@ -40,6 +40,31 @@ Endpoint'ы подтверждены по Swagger; схемы DTO сверены
 `ips_set_role` доступен при заданных ролях (`techno`/`prog`); `ips_clear_metadata_cache`
 сбрасывает локальный кэш имён метаданных для текущего `base_url`.
 
+## Мета-диспетчер Web API (v0.3.0)
+
+Пять инструментов покрывают все 744 операции `src/ips_mcp/api_catalog.json` через
+`operation_id`; они не привязаны к одному endpoint и не входят в таблицу выше.
+
+| Tool | Доступен | Описание |
+|---|---|---|
+| `ips_api_search` | всегда | Поиск по каталогу (текст, `tag`, `method`, `access`) с пагинацией и списком тегов |
+| `ips_api_describe` | всегда | Полная карточка операции (`path`, `path_params`, `query_params`, `request_schema`, `response_summary`, `access`, `risk`/`block_reason`, `binary_response`) |
+| `ips_api_call` | всегда | Выполнение только `read`-операций; бинарный ответ сохраняется через `save_to` |
+| `ips_api_prepare` | `IPS_ENABLE_WRITE=true` | Preview write-операции без отправки; одноразовый `request_id` |
+| `ips_api_commit` | `IPS_ENABLE_WRITE=true` | Однократное выполнение подготовленной write-операции (`mutation_raw`, без повторов) |
+
+Классификация `access`: `read` — все `GET` и явный read-POST allowlist; `write` — прочие
+`POST`/`PUT`/`DELETE`/`PATCH`; `blocked` — `Auth`/`Sso` (`auth_managed_by_server`) и
+`multipart/form-data` загрузки (`multipart_upload_not_supported`), закрыты всегда.
+`risk` у write-операций: `destructive` (`DELETE`/удаления), `security` (`Security`/`CryptoSigning`/`Settings`), иначе `normal`.
+
+Сохранение файлов: `save_to` — относительный путь внутри `IPS_DOWNLOAD_DIR` (по умолчанию
+`downloads`, относительный путь разрешается от каталога `config.json`); запрещены `..`,
+абсолютные пути и выход за каталог; размер ограничен `IPS_MAX_DOWNLOAD_MB` (по умолчанию
+`50`, диапазон `1..500`, невалидное значение → предупреждение и `50`); перезапись только
+с `overwrite=true`; запись атомарная (`.tmp` → `replace`). Бинарные байты в MCP-ответ и
+DEBUG-журнал не передаются — только `saved_path`, `size_bytes`, `content_type`, `sha256`.
+
 ## DTO (сверены с Swagger)
 
 `ObjectDto`: objectID, id, versionID, guid, objectGUID, caption, objectType,

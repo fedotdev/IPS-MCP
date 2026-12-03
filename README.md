@@ -18,6 +18,7 @@ MCP-сервер для доступа к [IPS Web API](https://www.intermech.ru
 - **Дерево состава** с лимитами глубины и числа узлов и защитой циклов.
 - **JSONL-аудит** каждого вызова без токенов (`IPS_AUDIT_LOG`).
 - **DEBUG MODE** (`IPS_DEBUG_MODE`): полные результаты и HTTP-ответы в локальном журнале, кейсы с выводами и подтверждающими вызовами для helper suite.
+- **Мета-диспетчер Web API**: `ips_api_search` / `ips_api_describe` / `ips_api_call` (всегда) и `ips_api_prepare` / `ips_api_commit` (при записи) дают доступ ко всем 744 операциям IPS Web API через предсобранный каталог `api_catalog.json`, с сохранением бинарных/файловых ответов в `IPS_DOWNLOAD_DIR`.
 - Ошибки IPS возвращаются читаемым текстом (`IPS: атрибут 1066 не найден (id=1001)`), без стек-трейсов.
 
 ## Инструменты
@@ -31,6 +32,7 @@ MCP-сервер для доступа к [IPS Web API](https://www.intermech.ru
 | Метаданные | `ips_get_object_type`, `ips_get_attribute_type`, `ips_get_relation_type`, `ips_get_lifecycle` |
 | Поиск | `ips_search_objects` |
 | Кэш | `ips_clear_metadata_cache` |
+| Диспетчер API | `ips_api_search`, `ips_api_describe`, `ips_api_call` (и `ips_api_prepare` / `ips_api_commit` при записи) |
 | Запись* | `ips_prepare_checkout_object` / `ips_commit_checkout_object`, `ips_prepare_finish_checkout` / `ips_commit_finish_checkout`, `ips_prepare_update_attribute` / `ips_commit_update_attribute`, `ips_prepare_create_object` / `ips_commit_create_object`, `ips_prepare_create_relation` / `ips_commit_create_relation` |
 | Локальные кейсы (`IPS_DEBUG_MODE=true`) | `ips_save_debug_case` |
 
@@ -76,7 +78,9 @@ ips-mcp init --force                        # перезаписать
   "IPS_CACHE_TTL_HOURS": 24,
   "IPS_AUDIT_LOG": "",
   "IPS_ENABLE_WRITE": false,
-  "IPS_DEBUG_MODE": false
+  "IPS_DEBUG_MODE": false,
+  "IPS_DOWNLOAD_DIR": "downloads",
+  "IPS_MAX_DOWNLOAD_MB": 50
 }
 ```
 
@@ -99,6 +103,8 @@ ips-mcp init --force                        # перезаписать
 | `IPS_AUDIT_LOG` | нет | Путь к JSONL-журналу вызовов (пусто = не писать) |
 | `IPS_ENABLE_WRITE` | нет | `true` включает write-инструменты |
 | `IPS_DEBUG_MODE` | нет | `true` включает подробный журнал и инструмент `ips_save_debug_case`; по умолчанию `false` |
+| `IPS_DOWNLOAD_DIR` | нет | Каталог сохранения бинарных/файловых ответов (по умолчанию `downloads`; относительный путь — от каталога `config.json`) |
+| `IPS_MAX_DOWNLOAD_MB` | нет | Максимальный размер скачиваемого файла в МБ (`1..500`, по умолчанию `50`; невалидное значение → предупреждение и `50`) |
 
 Кэш метаданных наполняется лениво через IPS Web API и хранит имена по ключу
 `base_url`. Сбросить его можно инструментом `ips_clear_metadata_cache` (read-only)
@@ -200,6 +206,26 @@ ips_prepare_finish_checkout(working_copy_id, action=checkin|cancel)
 > Комментарий к «Действиям над объектом» в IPS не передаётся: проверенный Swagger Web API
 > не содержит параметра комментария у этих endpoint'ов. Зачем сделано изменение — в аудит-логе MCP.
 
+## Мета-диспетчер Web API (v0.3.0)
+
+Пять компактных инструментов дают доступ практически ко всему IPS Web API (744 операции)
+через предсобранный каталог `src/ips_mcp/api_catalog.json` — без регистрации сотен отдельных MCP-инструментов:
+
+- `ips_api_search` — поиск по каталогу (текст, тег, HTTP-метод, класс доступа `read`/`write`/`blocked`) с пагинацией;
+- `ips_api_describe` — полная карточка операции (путь, параметры, схемы, `access`, `risk`/`block_reason`);
+- `ips_api_call` — выполнение только `read`-операций. Бинарный/файловый ответ сохраняется на диск через `save_to`;
+- `ips_api_prepare` / `ips_api_commit` — двухфазная запись (только при `IPS_ENABLE_WRITE=1`): preview без отправки и одноразовое подтверждение.
+
+Класс `access` задан правилом «default-write»: все `GET` — `read`, не-`GET` без явного
+read-allowlist — `write`. Endpoint'ы `Auth`/`Sso` и `multipart/form-data` загрузки всегда
+`blocked` (токены и локальные файлы через этот мост не передаются).
+
+Сохранение файлов (`save_to` — относительный путь внутри `IPS_DOWNLOAD_DIR`) защищено от
+path traversal (`..`, абсолютные пути, выход за каталог), ограничено `IPS_MAX_DOWNLOAD_MB`
+(стриминг, без переполнения памяти), не перезаписывает существующий файл без `overwrite=true`
+и пишет атомарно (`.tmp` → `replace`). Бинарные байты не попадают ни в MCP-ответ, ни в
+DEBUG-журнал — только метаданные (`saved_path`, `size_bytes`, `content_type`, `sha256`).
+
 ## Кэш метаданных
 
 Имена типов объектов, атрибутов, связей и шагов жизненного цикла подставляются
@@ -248,7 +274,9 @@ src/ips_mcp/
 ├── server.py      # MCP-сервер (stdio, JSON-RPC), реестр tools, write-flow, аудит
 ├── cache.py       # ленивый SQLite-кэш имён метаданных (MetadataCache)
 ├── debug.py       # DEBUG-журнал, маскирование секретов, Markdown-кейсы
-└── ips.py         # HTTP-клиент IPS: JWT, ретраи, маппинг, пагинация, write
+├── ips.py         # HTTP-клиент IPS: JWT, ретраи, маппинг, пагинация, write, стриминг
+├── api_dispatch.py   # мета-диспетчер Web API (search/describe/call/prepare/commit)
+└── api_catalog.json  # предсобранный каталог всех 744 операций Web API
 docs/
 └── IPS-MCP-CONTRACT.md # контракт tool → endpoint, DTO, правила нормализации
 tests/test_ips.py

@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 from uuid import uuid4
 
 from . import __version__, ips
+from .api_dispatch import build_api_read_tools, build_api_write_tools
 from .cache import CACHE_KINDS, MetadataCache, clear_cache_db
 from .debug import DebugLog, redact
 
@@ -31,9 +32,11 @@ DEFAULTS = {
     "IPS_AUDIT_LOG": "",
     "IPS_ENABLE_WRITE": False,
     "IPS_DEBUG_MODE": False,
+    "IPS_DOWNLOAD_DIR": "downloads",
+    "IPS_MAX_DOWNLOAD_MB": 50,
 }
 
-PATH_FIELDS = ("IPS_CACHE_DB", "IPS_AUDIT_LOG")
+PATH_FIELDS = ("IPS_CACHE_DB", "IPS_AUDIT_LOG", "IPS_DOWNLOAD_DIR")
 
 
 def _package_version():
@@ -71,6 +74,20 @@ def _parse_int_env(name, default):
         return int(raw)
     except (TypeError, ValueError):
         raise ValueError(f"{name}={raw!r} не является целым числом") from None
+
+
+def _parse_max_download_mb(raw):
+    """IPS_MAX_DOWNLOAD_MB -> int 1..500; нечисло/вне диапазона -> предупреждение и 50."""
+    if raw is None or str(raw).strip() == "":
+        return 50
+    try:
+        mb = int(str(raw).strip())
+    except ValueError:
+        mb = -1
+    if not 1 <= mb <= 500:
+        sys.stderr.write(f"IPS-MCP: предупреждение: IPS_MAX_DOWNLOAD_MB={raw!r} вне 1..500; использую 50\n")
+        return 50
+    return mb
 
 
 def _audit_line(path, rec):
@@ -1404,9 +1421,23 @@ def build_write_tools(client, cache, store):
 
 
 class McpServer:
-    def __init__(self, client, cache, audit_path=None, enable_write=False, roles=None, debug_dir=None):
+    def __init__(
+        self,
+        client,
+        cache,
+        audit_path=None,
+        enable_write=False,
+        roles=None,
+        debug_dir=None,
+        download_dir=None,
+        max_download_mb=50,
+    ):
         self._client = client
         self._tools = build_tools(client, cache)
+        if download_dir is None:
+            download_dir = os.path.join(PROJECT_ROOT, "downloads")
+        max_download_bytes = max_download_mb * 1024 * 1024
+        self._tools += build_api_read_tools(client, download_dir=download_dir, max_download_bytes=max_download_bytes)
         self._by_name = {t["name"]: t for t in self._tools}
         self._audit_path = audit_path
         self._debug = DebugLog(debug_dir, client) if debug_dir is not None else None
@@ -1440,6 +1471,9 @@ class McpServer:
         if enable_write:
             store = WriteStore()
             self._tools += build_write_tools(client, cache, store)
+            self._tools += build_api_write_tools(
+                client, store, download_dir=download_dir, max_download_bytes=max_download_bytes
+            )
             self._by_name = {t["name"]: t for t in self._tools}
         if self._debug:
             client.debug_hook = self._debug.record_http
@@ -1510,7 +1544,7 @@ class McpServer:
                     out = tool["call"](args)
                     # Неопределённый исход commit не является успешным вызовом.
                     if (
-                        name.startswith("ips_commit_")
+                        (name.startswith("ips_commit_") or name == "ips_api_commit")
                         and isinstance(out, dict)
                         and out.get("status") not in (None, "ok")
                     ):
@@ -1568,6 +1602,8 @@ CONFIG_ENV_KEYS = (
     "IPS_AUDIT_LOG",
     "IPS_ENABLE_WRITE",
     "IPS_DEBUG_MODE",
+    "IPS_DOWNLOAD_DIR",
+    "IPS_MAX_DOWNLOAD_MB",
 )
 
 
@@ -1661,6 +1697,8 @@ def run():
     cache_db = _resolve_cache_db(config_path)
     cache_ttl = _parse_cache_ttl(os.environ.get("IPS_CACHE_TTL_HOURS"))
     audit_path = _resolve_rel_path(config_dir, os.environ.get("IPS_AUDIT_LOG"))
+    download_dir = _resolve_rel_path(config_dir, os.environ.get("IPS_DOWNLOAD_DIR") or DEFAULTS["IPS_DOWNLOAD_DIR"])
+    max_download_mb = _parse_max_download_mb(os.environ.get("IPS_MAX_DOWNLOAD_MB"))
     enable_write = os.environ.get("IPS_ENABLE_WRITE", "").strip().lower() in {"1", "true", "yes", "on"}
     debug_mode = os.environ.get("IPS_DEBUG_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
     debug_dir = os.path.join(config_dir, "debug") if debug_mode else None
@@ -1687,6 +1725,8 @@ def run():
         enable_write=enable_write,
         roles=roles,
         debug_dir=debug_dir,
+        download_dir=download_dir,
+        max_download_mb=max_download_mb,
     )
 
     sys.stderr.write(
@@ -1769,6 +1809,8 @@ def init_config(argv=None):
         "IPS_AUDIT_LOG": os.environ.get("IPS_AUDIT_LOG", DEFAULTS["IPS_AUDIT_LOG"]),
         "IPS_ENABLE_WRITE": os.environ.get("IPS_ENABLE_WRITE", "").lower() in {"1", "true", "yes", "on"},
         "IPS_DEBUG_MODE": os.environ.get("IPS_DEBUG_MODE", "").strip().lower() in {"1", "true", "yes", "on"},
+        "IPS_DOWNLOAD_DIR": os.environ.get("IPS_DOWNLOAD_DIR", DEFAULTS["IPS_DOWNLOAD_DIR"]),
+        "IPS_MAX_DOWNLOAD_MB": _parse_max_download_mb(os.environ.get("IPS_MAX_DOWNLOAD_MB")),
     }
 
     for key, secret in (("IPS_LOGIN", False), ("IPS_PASSWORD", True)):

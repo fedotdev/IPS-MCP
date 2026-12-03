@@ -86,7 +86,9 @@ class DebugLog:
     def record_call(self, record):
         try:
             call_id = uuid4().hex
-            if record["status"] == "ok" and record["tool"].startswith("ips_prepare_"):
+            if record["status"] == "ok" and (
+                record["tool"].startswith("ips_prepare_") or record["tool"] == "ips_api_prepare"
+            ):
                 record = {**record, "status": "preview"}
             record = self.redact(
                 {

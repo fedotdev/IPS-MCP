@@ -1396,6 +1396,62 @@ def test_relative_audit_log_env_resolves_from_config_dir(tmp_path):
     assert _resolve_rel_path(config_dir, abs_path) == abs_path
 
 
+def test_api_dispatcher_tools_registration_gating():
+    from ips_mcp.server import McpServer
+
+    client = ips.IpsClient("http://x", "u", "p")
+    readonly = McpServer(client, {})
+    for name in ("ips_api_search", "ips_api_describe", "ips_api_call"):
+        assert name in readonly._by_name, name
+    assert "ips_api_prepare" not in readonly._by_name
+    assert "ips_api_commit" not in readonly._by_name
+
+    server = McpServer(client, {}, enable_write=True)
+    assert "ips_api_prepare" in server._by_name
+    assert "ips_api_commit" in server._by_name
+
+
+def test_max_download_mb_validation():
+    import io
+    from unittest.mock import patch
+
+    from ips_mcp.server import _parse_max_download_mb
+
+    for raw, expected in ((None, 50), ("", 50), ("1", 1), ("50", 50), ("500", 500)):
+        assert _parse_max_download_mb(raw) == expected, raw
+    for bad in ("0", "-1", "501", "abc", "1.5"):
+        with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            assert _parse_max_download_mb(bad) == 50, bad
+        assert "IPS_MAX_DOWNLOAD_MB" in stderr.getvalue()
+
+
+def test_download_dir_resolves_from_config_dir():
+    import tempfile
+
+    from ips_mcp.server import load_config
+
+    with tempfile.TemporaryDirectory() as d:
+        cfg = os.path.join(d, "config.json")
+        with open(cfg, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"IPS_LOGIN": "u", "IPS_PASSWORD": "p", "IPS_DOWNLOAD_DIR": "downloads"}))
+        old = os.environ.pop("IPS_DOWNLOAD_DIR", None)
+        try:
+            load_config(cfg)
+            expected = os.path.normpath(os.path.join(d, "downloads"))
+            assert os.environ["IPS_DOWNLOAD_DIR"] == expected, os.environ["IPS_DOWNLOAD_DIR"]
+        finally:
+            if old is None:
+                os.environ.pop("IPS_DOWNLOAD_DIR", None)
+            else:
+                os.environ["IPS_DOWNLOAD_DIR"] = old
+
+
+def test_package_version_is_0_3_0():
+    from ips_mcp import __version__
+
+    assert __version__ == "0.3.0"
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
