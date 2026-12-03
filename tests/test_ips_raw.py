@@ -1,11 +1,8 @@
 import hashlib
 import json
 import os
-import sys
 
 import httpx
-
-sys.path.insert(0, "src")
 
 from ips_mcp import ips
 
@@ -255,3 +252,32 @@ def test_request_raw_401_single_reauth_then_retry():
     assert result2.body == b"more"
     assert c2._token == "t3"
     assert auth_calls == ["/core/api/files/1", "/core/api/Auth/authenticate", "/core/api/files/1"], auth_calls
+
+
+def test_raw_streaming_error_reads_body_without_response_not_read():
+    calls = []
+
+    def err_handler(request):
+        calls.append(request.url.path)
+        return httpx.Response(404, stream=_ChunkStream([b"object ", b"not found"]))
+
+    c = ips.IpsClient("http://x", "u", "p")
+    c._token = "t"
+    c._http = handler_with(err_handler)
+    try:
+        c.request_raw("GET", "/core/api/objects/999")
+    except ips.IpsError as e:
+        assert e.status == 404
+        assert "object not found" in e.detail
+    else:
+        raise AssertionError("ожидали IpsError 404")
+    assert calls == ["/core/api/objects/999"]
+
+    try:
+        c.mutation_raw("POST", "/core/api/objects/999", json={})
+    except ips.IpsError as e:
+        assert e.status == 404
+        assert "object not found" in e.detail
+    else:
+        raise AssertionError("ожидали IpsError 404")
+    assert len(calls) == 2

@@ -17,6 +17,7 @@ from typing import Any
 from .ips import IpsError
 
 _CATALOG: dict | None = None
+_UNSET = object()
 
 _BINARY_NOTE = "Бинарный ответ не передан в чат; повторите вызов с параметром save_to."
 _OVERSIZE_NOTE = "Ответ слишком большой; повторите с параметром save_to или сузьте фильтр."
@@ -51,17 +52,22 @@ def _tool(name: str, description: str, schema: dict, call: Any) -> dict:
     return {"name": name, "description": description, "inputSchema": schema, "call": call}
 
 
-def _op(operation_id: str, where: str) -> dict:
+def _op(operation_id: Any, where: str) -> dict:
+    if not isinstance(operation_id, str) or not operation_id.strip():
+        raise IpsError(400, "operation_id должен быть непустой строкой", where)
     op = load_catalog()["operations"].get(operation_id)
     if op is None:
         raise IpsError(404, f"неизвестный operation_id: {operation_id}", where)
     return op
 
 
-def _expand_path(op: dict, path_params: dict | None) -> str:
+def _expand_path(op: dict, path_params: Any) -> str:
     """Подставляет path-параметры в шаблон пути, кодируя значения через quote(..., safe="")."""
     declared = {p["name"]: p for p in op["path_params"]}
-    path_params = path_params or {}
+    if path_params is None:
+        path_params = {}
+    if not isinstance(path_params, dict):
+        raise IpsError(400, "path_params должен быть объектом (dict)", op["path"])
     missing = [name for name, param in declared.items() if param["required"] and name not in path_params]
     if missing:
         raise IpsError(400, f"отсутствуют обязательные path-параметры: {', '.join(missing)}", op["path"])
@@ -89,6 +95,8 @@ def _resolve_save_path(download_dir: str, save_to: Any, overwrite: bool) -> str:
     target = (base / save_to).resolve()
     if not target.is_relative_to(base):
         raise IpsError(400, "save_to выходит за пределы каталога загрузок", "/write/download")
+    if target == base or target.is_dir():
+        raise IpsError(400, "save_to должен указывать на файл внутри каталога загрузок", "/write/download")
     if target.exists() and not overwrite:
         raise IpsError(409, f"файл {save_to} уже существует (overwrite=false)", "/write/download")
     return str(target)
@@ -109,6 +117,7 @@ def _format_response(operation_id: str, resp: Any, max_response_chars: int, bina
 
     if not is_text:
         if is_json_ct or not binary_response:
+            parsed: Any = _UNSET
             try:
                 parsed = json.loads(body.decode("utf-8"))
             except UnicodeDecodeError:
@@ -120,7 +129,6 @@ def _format_response(operation_id: str, resp: Any, max_response_chars: int, bina
                         "size_bytes": len(body),
                         "note": "Ответ заявлен как JSON, но содержит невалидный UTF-8.",
                     }
-                parsed = None
             except ValueError:
                 if is_json_ct and not binary_response:
                     return {
@@ -130,8 +138,7 @@ def _format_response(operation_id: str, resp: Any, max_response_chars: int, bina
                         "size_bytes": len(body),
                         "note": "Ответ заявлен как JSON, но содержит невалидный JSON.",
                     }
-                parsed = None
-            if parsed is not None:
+            if parsed is not _UNSET:
                 size = len(body)
                 if size > max_response_chars:
                     return {
@@ -225,7 +232,7 @@ def _search(args: dict) -> dict:
 
 
 def _describe(args: dict) -> dict:
-    op = _op(args["operation_id"], "/api/describe")
+    op = _op(args.get("operation_id"), "/api/describe")
     card = dict(op)
     if card.get("binary_response"):
         card["save_to_hint"] = (
@@ -234,8 +241,12 @@ def _describe(args: dict) -> dict:
     return card
 
 
+def _in_memory_cap(max_download_bytes: int, max_response_chars: int) -> int:
+    return min(max_download_bytes, max_response_chars * 4 + 4096)
+
+
 def _call(client: Any, download_dir: str, max_download_bytes: int, max_response_chars: int, args: dict) -> dict:
-    op = _op(args["operation_id"], "/api/call")
+    op = _op(args.get("operation_id"), "/api/call")
     if op["access"] == "blocked":
         raise IpsError(403, f"операция заблокирована ({op.get('block_reason')})", "/api/call")
     if op["access"] != "read":
@@ -247,13 +258,14 @@ def _call(client: Any, download_dir: str, max_download_bytes: int, max_response_
     path = _expand_path(op, args.get("path_params"))
     save_to = args.get("save_to")
     save_path = _resolve_save_path(download_dir, save_to, args.get("overwrite", False)) if save_to is not None else None
+    max_bytes = max_download_bytes if save_path is not None else _in_memory_cap(max_download_bytes, max_response_chars)
     resp = client.request_raw(
         op["method"],
         path,
         params=args.get("query_params") or None,
         json=args.get("body"),
         save_path=save_path,
-        max_bytes=max_download_bytes,
+        max_bytes=max_bytes,
     )
     if save_path is not None:
         return {
@@ -268,7 +280,7 @@ def _call(client: Any, download_dir: str, max_download_bytes: int, max_response_
 
 
 def _prepare(store: Any, download_dir: str, args: dict) -> dict:
-    op = _op(args["operation_id"], "/api/prepare")
+    op = _op(args.get("operation_id"), "/api/prepare")
     if op["access"] == "blocked":
         raise IpsError(403, f"операция заблокирована ({op.get('block_reason')})", "/api/prepare")
     if op["access"] != "write":
@@ -314,13 +326,17 @@ def _commit(
     max_response_chars: int,
     args: dict,
 ) -> dict:
-    record = store.take(args["request_id"])
-    if record is None:
+    request_id = args.get("request_id")
+    if not isinstance(request_id, str) or not request_id:
+        raise IpsError(400, "request_id должен быть непустой строкой", "/api/commit")
+    record = store.take(request_id)
+    if not record or record.get("kind") != "api_call":
         raise IpsError(409, "подтверждение отсутствует или уже использовано (once)", "/api/commit")
     save_to = record.get("save_to")
     save_path = (
         _resolve_save_path(download_dir, save_to, record.get("overwrite", False)) if save_to is not None else None
     )
+    max_bytes = max_download_bytes if save_path is not None else _in_memory_cap(max_download_bytes, max_response_chars)
     try:
         resp = client.mutation_raw(
             record["method"],
@@ -328,7 +344,7 @@ def _commit(
             params=record.get("query_params") or None,
             json=record.get("body"),
             save_path=save_path,
-            max_bytes=max_download_bytes,
+            max_bytes=max_bytes,
         )
     except (IpsError, OSError) as exc:
         if isinstance(exc, OSError) or exc.status == 0 or exc.status >= 500:

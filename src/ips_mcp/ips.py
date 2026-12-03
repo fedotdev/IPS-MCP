@@ -65,6 +65,16 @@ class _RawDebugResponse:
         return self._summary
 
 
+def _read_error_snippet(resp, limit=2048):
+    """Читает не более limit байт тела ошибки со стрима (без ResponseNotRead и OOM)."""
+    buf = bytearray()
+    for chunk in resp.iter_bytes():
+        buf += chunk
+        if len(buf) >= limit:
+            break
+    return bytes(buf[:limit]).decode("utf-8", "replace")[:500]
+
+
 def _content_disposition_filename(header):
     """filename из Content-Disposition: filename="...", filename=... или filename*=UTF-8''..."""
     if not header:
@@ -272,7 +282,7 @@ class IpsClient:
                         self._sleep(backoff[attempt])
                         attempt += 1
                     elif resp.status_code >= 400:
-                        raise IpsError(resp.status_code, resp.text[:500], path)
+                        raise IpsError(resp.status_code, _read_error_snippet(resp), path)
                     else:
                         result = self._consume_stream(resp, path, max_bytes, save_path_str, tmp_path)
                         if not internal:

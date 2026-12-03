@@ -1,10 +1,7 @@
 import json
 import os
-import sys
 
 import pytest
-
-sys.path.insert(0, "src")
 
 from ips_mcp import ips
 from ips_mcp.api_dispatch import build_api_read_tools, build_api_write_tools, load_catalog
@@ -200,8 +197,10 @@ def test_api_call_save_to_download_and_traversal_protection(tmp_path):
     assert result["saved_path"] == str(tmp_path / "exports" / "doc.bin")
     assert client.raw_calls[0][2]["save_path"] == str(tmp_path / "exports" / "doc.bin")
 
-    # traversal: .. / абсолютный / Windows drive — все без HTTP
-    for bad in ("../escape", "/abs/path", "C:\\abs", "\\\\host\\share"):
+    # traversal: .. / абсолютный / Windows drive / каталог — все без HTTP
+    subdir = tmp_path / "existing_dir"
+    subdir.mkdir()
+    for bad in ("../escape", "/abs/path", "C:\\abs", "\\\\host\\share", ".", "existing_dir"):
         client = _FakeClient()
         client.raw_handler = save_handler
         tools = _tools(client, download_dir=str(tmp_path))
@@ -211,6 +210,7 @@ def test_api_call_save_to_download_and_traversal_protection(tmp_path):
                     "operation_id": "Files_GetObjectFileByBlobId",
                     "path_params": {"objectId": 1, "blobId": 2},
                     "save_to": bad,
+                    "overwrite": True,
                 }
             )
         assert err.value.status == 400, bad
@@ -291,6 +291,11 @@ def test_api_call_handles_json_text_empty_binary_and_oversized():
     result = tools["ips_api_call"]["call"]({"operation_id": "Objects_GetObject", "path_params": {"objectId": 1}})
     assert result["text"] == "hello"
     assert result["content_type"] == "text/plain"
+
+    # JSON null не должен падать в binary note
+    client.raw_handler = lambda m, p, kw: _raw(200, body=b"null", content_type="application/json")
+    result = tools["ips_api_call"]["call"]({"operation_id": "Objects_GetObject", "path_params": {"objectId": 1}})
+    assert result == {"operation_id": "Objects_GetObject", "status_code": 200, "result": None}
 
     # empty 204
     client.raw_handler = lambda m, p, kw: _raw(204, body=b"")
@@ -451,3 +456,19 @@ def test_api_dispatch_schemas_follow_v02_standard():
 
     commit = tools["ips_api_commit"]["inputSchema"]["properties"]
     assert commit["request_id"]["minLength"] == 1
+
+
+def test_api_commit_rejects_foreign_kind_and_bad_args(tmp_path):
+    client = _FakeClient()
+    store = WriteStore()
+    tools = _tools(client, store=store, download_dir=str(tmp_path))
+
+    foreign_rid = store.put({"kind": "create", "payload": {}})
+    with pytest.raises(ips.IpsError) as err:
+        tools["ips_api_commit"]["call"]({"request_id": foreign_rid})
+    assert err.value.status == 409
+    assert client.mutation_calls == []
+
+    with pytest.raises(ips.IpsError) as err:
+        tools["ips_api_call"]["call"]({"operation_id": "Objects_GetObject", "path_params": ["bad"]})
+    assert err.value.status == 400

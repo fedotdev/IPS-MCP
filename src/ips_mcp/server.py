@@ -106,6 +106,8 @@ class WriteStore:
         self._active_checkouts = {}
 
     def put(self, record):
+        if len(self._pending) >= 100:
+            self._pending.pop(next(iter(self._pending)))
         rid = uuid4().hex
         self._pending[rid] = record
         return rid
@@ -506,6 +508,7 @@ def build_write_tools(client, cache, store):
             )
         rid = store.put(
             {
+                "kind": "update_attribute",
                 "object_id": object_id,
                 "attribute_id": attribute_id,
                 "value": new,
@@ -532,7 +535,7 @@ def build_write_tools(client, cache, store):
     def commit(a):
         request_id = a["request_id"]
         rec = store.take(request_id)
-        if rec is None:
+        if not rec or rec.get("kind") != "update_attribute":
             raise ips.IpsError(409, "подтверждение отсутствует или уже использовано (once)", "/write/commit")
         current = ips.snapshot_attr(client, rec["object_id"], rec["attribute_id"])
         if current is None or current.get("values") != rec["old_value"]:

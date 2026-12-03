@@ -299,8 +299,8 @@ def build_catalog(swagger_path: str | Path) -> dict:
             operations[operation_id] = entry
 
     return {
-        "openapi": "3.0.1",
-        "api_version": "1.0",
+        "openapi": swagger.get("openapi", "3.0.1"),
+        "api_version": (swagger.get("info") or {}).get("version", "1.0"),
         "total_operations": len(operations),
         "tags": sorted(tags),
         "operations": operations,
