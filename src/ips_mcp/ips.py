@@ -2,9 +2,14 @@
 
 import datetime
 import email.utils
+import hashlib
 import logging
+import os
 import threading
 import time
+import urllib.parse
+from dataclasses import dataclass
+from typing import Any
 
 import httpx
 
@@ -36,6 +41,47 @@ def _parse_retry_after(header_value: str | None) -> float | None:
     if when is None:
         return None
     return max(0.0, min((when - datetime.datetime.now(when.tzinfo)).total_seconds(), 30.0))
+
+
+@dataclass
+class RawResponse:
+    status_code: int
+    content_type: str
+    body: bytes
+    filename_hint: str | None = None
+    sha256: str = ""
+    saved_path: str | None = None
+    size_bytes: int = 0
+
+
+class _RawDebugResponse:
+    """Лёгкая заглушка ответа для debug_hook: только метаданные, без сырых байтов."""
+
+    def __init__(self, status_code, summary):
+        self.status_code = status_code
+        self._summary = summary
+
+    def json(self):
+        return self._summary
+
+
+def _content_disposition_filename(header):
+    """filename из Content-Disposition: filename="...", filename=... или filename*=UTF-8''..."""
+    if not header:
+        return None
+    for part in header.split(";"):
+        part = part.strip()
+        if part.startswith("filename*="):
+            value = part.split("=", 1)[1].strip().strip('"')
+            # RFC 5987: charset''value — берём значение после '' и percent-декодим
+            if "''" in value:
+                value = value.split("''", 1)[1]
+            return urllib.parse.unquote(value) or None
+    for part in header.split(";"):
+        part = part.strip()
+        if part.startswith("filename="):
+            return part.split("=", 1)[1].strip().strip('"') or None
+    return None
 
 
 class IpsError(Exception):
@@ -167,6 +213,177 @@ class IpsClient:
             if not self._token:
                 self._authenticate()
             return self._request_locked(method, path, _retry=False, _no_auth_retry=True, **kw)
+
+    def request_raw(
+        self,
+        method: str,
+        path: str,
+        *,
+        max_bytes: int = 50 * 1024 * 1024,
+        save_path: str | os.PathLike[str] | None = None,
+        **kw: Any,
+    ) -> RawResponse:
+        with self._lock:
+            return self._request_raw_locked(method, path, max_bytes=max_bytes, save_path=save_path, **kw)
+
+    def mutation_raw(
+        self,
+        method: str,
+        path: str,
+        *,
+        max_bytes: int = 50 * 1024 * 1024,
+        save_path: str | os.PathLike[str] | None = None,
+        **kw: Any,
+    ) -> RawResponse:
+        """Authenticate first, then make exactly one raw mutation request (NEVER retries)."""
+        with self._lock:
+            if not self._token:
+                self._authenticate()
+            return self._request_raw_locked(
+                method, path, _retry=False, _no_auth_retry=True, max_bytes=max_bytes, save_path=save_path, **kw
+            )
+
+    def _request_raw_locked(self, method, path, *, max_bytes, save_path, **kw):
+        retry = kw.pop("_retry", True)
+        no_auth_retry = kw.pop("_no_auth_retry", False)
+        internal = kw.pop("_internal", False)
+        max_attempts = 3 if retry else 1
+        backoff = (0.5, 1.0)
+        auth_retried = False
+        attempt = 0
+        base_headers = dict(kw.pop("headers", {}))
+        save_path_str = os.fspath(save_path) if save_path is not None else None
+        tmp_path = save_path_str + ".tmp" if save_path_str is not None else None
+        while attempt < max_attempts:
+            headers = dict(base_headers)
+            if self._token:
+                headers["Authorization"] = "Bearer " + self._token
+            need_auth = False
+            try:
+                with self._http.stream(method, self._base + path, headers=headers, **kw) as resp:
+                    self._capture_version(resp)
+                    if resp.status_code == 401 and not no_auth_retry and not auth_retried:
+                        need_auth = True
+                    elif resp.status_code == 429 and attempt < max_attempts - 1:
+                        delay = _parse_retry_after(resp.headers.get("retry-after"))
+                        self._sleep(delay if delay is not None else backoff[attempt])
+                        attempt += 1
+                    elif resp.status_code >= 500 and attempt < max_attempts - 1:
+                        self._sleep(backoff[attempt])
+                        attempt += 1
+                    elif resp.status_code >= 400:
+                        raise IpsError(resp.status_code, resp.text[:500], path)
+                    else:
+                        result = self._consume_stream(resp, path, max_bytes, save_path_str, tmp_path)
+                        if not internal:
+                            self._debug_request(
+                                method,
+                                path,
+                                kw,
+                                response=_RawDebugResponse(
+                                    result.status_code,
+                                    {
+                                        "binary": True,
+                                        "content_type": result.content_type,
+                                        "size_bytes": result.size_bytes,
+                                        "sha256": result.sha256,
+                                        "saved_path": result.saved_path,
+                                    },
+                                ),
+                            )
+                        return result
+            except httpx.TimeoutException as e:
+                self._cleanup_tmp(tmp_path)
+                if not internal:
+                    self._debug_request(method, path, kw, error=e)
+                if attempt < max_attempts - 1:
+                    self._sleep(backoff[attempt])
+                    attempt += 1
+                    continue
+                raise IpsError(0, f"таймаут запроса к IPS ({type(e).__name__})", path) from None
+            except httpx.HTTPError as e:
+                self._cleanup_tmp(tmp_path)
+                if not internal:
+                    self._debug_request(method, path, kw, error=e)
+                if attempt < max_attempts - 1:
+                    self._sleep(backoff[attempt])
+                    attempt += 1
+                    continue
+                raise IpsError(0, f"сетевая ошибка: {type(e).__name__}", path) from None
+            if need_auth:
+                # Стрим закрыт: повторно аутентифицируемся вне with-блока, затем повторяем запрос.
+                auth_retried = True
+                if self._refresh:
+                    try:
+                        self._refresh_tokens()
+                    except IpsError:
+                        # refresh-токен истёк/невалиден — входим заново по логину/паролю
+                        self._refresh = None
+                        self._authenticate()
+                else:
+                    self._authenticate()
+        raise IpsError(0, "запрос не удался после повторов", path)
+
+    @staticmethod
+    def _cleanup_tmp(tmp_path):
+        if tmp_path is not None:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+    @staticmethod
+    def _consume_stream(resp, path, max_bytes, save_path, tmp_path):
+        """Стримит 2xx-тело в память или в `<save_path>.tmp`, затем атомарно os.replace."""
+        content_type = resp.headers.get("content-type", "")
+        filename_hint = _content_disposition_filename(resp.headers.get("content-disposition"))
+        sha = hashlib.sha256()
+        size = 0
+        try:
+            if save_path is not None:
+                parent = os.path.dirname(save_path)
+                if parent:
+                    os.makedirs(parent, exist_ok=True)
+                with open(tmp_path, "wb") as stream:
+                    for chunk in resp.iter_bytes():
+                        size += len(chunk)
+                        if size > max_bytes:
+                            raise IpsError(413, f"ответ превышает лимит {max_bytes} байт", path)
+                        sha.update(chunk)
+                        stream.write(chunk)
+                os.replace(tmp_path, save_path)
+                return RawResponse(
+                    status_code=resp.status_code,
+                    content_type=content_type,
+                    body=b"",
+                    filename_hint=filename_hint,
+                    sha256=sha.hexdigest(),
+                    saved_path=str(save_path),
+                    size_bytes=size,
+                )
+            buf = bytearray()
+            for chunk in resp.iter_bytes():
+                size += len(chunk)
+                if size > max_bytes:
+                    raise IpsError(413, f"ответ превышает лимит {max_bytes} байт", path)
+                sha.update(chunk)
+                buf += chunk
+            return RawResponse(
+                status_code=resp.status_code,
+                content_type=content_type,
+                body=bytes(buf),
+                filename_hint=filename_hint,
+                sha256=sha.hexdigest(),
+                saved_path=None,
+                size_bytes=size,
+            )
+        except Exception:
+            if tmp_path is not None:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise
 
     def set_role(self, role_id):
         """Переключает роль и заново входит: токены привязаны к роли."""
